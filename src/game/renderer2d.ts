@@ -1,0 +1,866 @@
+import { BIRD_META, PIG_STATS, WORLD_2D, type BirdType, type BlockMaterial, type PigType, type ThemeId } from './types';
+
+interface ThemePalette {
+  skyTop: string;
+  skyMid: string;
+  skyHorizon: string;
+  sun: string;
+  sunGlow: string;
+  cloud: string;
+  mtnFar: string;
+  mtnCap: string;
+  hillBack: string;
+  hillFront: string;
+  treeDark: string;
+  treeLight: string;
+  trunk: string;
+  grassTop: string;
+  grassEdge: string;
+  dirtTop: string;
+  dirtDeep: string;
+  flower: string;
+}
+
+const THEME_PALETTES: Record<ThemeId, ThemePalette> = {
+  meadow: {
+    skyTop: '#248ae8',
+    skyMid: '#6fc3fb',
+    skyHorizon: '#e4f6ff',
+    sun: '#fff5b8',
+    sunGlow: 'rgba(255, 240, 150, 0.35)',
+    cloud: '#ffffff',
+    mtnFar: '#6b94ad',
+    mtnCap: '#f3faff',
+    hillBack: '#6eb342',
+    hillFront: '#53982e',
+    treeDark: '#2a722d',
+    treeLight: '#42a046',
+    trunk: '#6e4522',
+    grassTop: '#71c636',
+    grassEdge: '#4f9421',
+    dirtTop: '#9c6638',
+    dirtDeep: '#6c4221',
+    flower: '#facc15',
+  },
+  canyon: {
+    skyTop: '#3e5aa8',
+    skyMid: '#c67d7d',
+    skyHorizon: '#ffd59c',
+    sun: '#ffe082',
+    sunGlow: 'rgba(255, 190, 95, 0.38)',
+    cloud: '#ffe7cc',
+    mtnFar: '#994e3a',
+    mtnCap: '#d98a5f',
+    hillBack: '#c8723d',
+    hillFront: '#a65529',
+    treeDark: '#557235',
+    treeLight: '#709042',
+    trunk: '#5b3922',
+    grassTop: '#d7934c',
+    grassEdge: '#a8642c',
+    dirtTop: '#8c4926',
+    dirtDeep: '#5b2d16',
+    flower: '#fb923c',
+  },
+  alpine: {
+    skyTop: '#1f4f88',
+    skyMid: '#5fa0d8',
+    skyHorizon: '#e4f3ff',
+    sun: '#fffbe0',
+    sunGlow: 'rgba(225, 245, 255, 0.35)',
+    cloud: '#f4faff',
+    mtnFar: '#516e8a',
+    mtnCap: '#ffffff',
+    hillBack: '#4c845a',
+    hillFront: '#386b47',
+    treeDark: '#1c5230',
+    treeLight: '#2e6f4a',
+    trunk: '#5b3e26',
+    grassTop: '#5ca86a',
+    grassEdge: '#3e7d4b',
+    dirtTop: '#7d6b5d',
+    dirtDeep: '#4c4037',
+    flower: '#e0f2fe',
+  },
+};
+
+export function drawSkyBackdrop(
+  ctx: CanvasRenderingContext2D,
+  viewW: number,
+  viewH: number,
+  theme: ThemeId,
+  time: number,
+  camX: number,
+): void {
+  const pal = THEME_PALETTES[theme];
+  const grad = ctx.createLinearGradient(0, 0, 0, viewH);
+  grad.addColorStop(0, pal.skyTop);
+  grad.addColorStop(0.55, pal.skyMid);
+  grad.addColorStop(1, pal.skyHorizon);
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, viewW, viewH);
+
+  // Glowing sun
+  const sunX = viewW * 0.78 - camX * 0.03;
+  const sunY = viewH * (theme === 'canyon' ? 0.32 : 0.2);
+  const glow = ctx.createRadialGradient(sunX, sunY, 18, sunX, sunY, 130);
+  glow.addColorStop(0, pal.sun);
+  glow.addColorStop(0.32, pal.sunGlow);
+  glow.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(sunX, sunY, 130, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = pal.sun;
+  ctx.beginPath();
+  ctx.arc(sunX, sunY, 34, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Fluffy drifting clouds (parallax!)
+  ctx.fillStyle = pal.cloud;
+  for (let i = 0; i < 6; i++) {
+    const base = (i * 310 + time * (10 + (i % 3) * 5) - camX * 0.08) % (viewW + 320);
+    const cx = (base < -160 ? base + viewW + 320 : base) - 60;
+    const cy = 72 + (i % 3) * 52;
+    const s = 0.78 + (i % 3) * 0.2;
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(s, s);
+    ctx.globalAlpha = 0.88;
+    ctx.beginPath();
+    ctx.arc(0, 0, 28, 0, Math.PI * 2);
+    ctx.arc(28, -10, 32, 0, Math.PI * 2);
+    ctx.arc(62, -2, 26, 0, Math.PI * 2);
+    ctx.arc(-26, 4, 20, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+  ctx.globalAlpha = 1;
+}
+
+export function drawWorldScenery(
+  ctx: CanvasRenderingContext2D,
+  theme: ThemeId,
+  time: number,
+  camX: number,
+): void {
+  const pal = THEME_PALETTES[theme];
+  const gY = WORLD_2D.GROUND_Y;
+
+  // Far mountain peaks (slow parallax)
+  const mOff = camX * 0.35;
+  ctx.fillStyle = pal.mtnFar;
+  const peaks = [
+    [120, 260, 210],
+    [430, 320, 260],
+    [760, 250, 220],
+    [1080, 360, 280],
+    [1420, 290, 240],
+  ];
+  for (const [px, h, w] of peaks) {
+    const x = px + mOff;
+    ctx.beginPath();
+    ctx.moveTo(x - w, gY);
+    ctx.lineTo(x, gY - h);
+    ctx.lineTo(x + w, gY);
+    ctx.closePath();
+    ctx.fill();
+
+    // Snow / sunlit cap
+    ctx.fillStyle = pal.mtnCap;
+    ctx.beginPath();
+    ctx.moveTo(x, gY - h);
+    ctx.lineTo(x - w * 0.32, gY - h * 0.68);
+    ctx.lineTo(x - w * 0.08, gY - h * 0.74);
+    ctx.lineTo(x + w * 0.1, gY - h * 0.66);
+    ctx.lineTo(x + w * 0.32, gY - h * 0.68);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = pal.mtnFar;
+  }
+
+  // Rolling back hills
+  const hOff = camX * 0.18;
+  ctx.fillStyle = pal.hillBack;
+  ctx.beginPath();
+  ctx.moveTo(-400, gY);
+  for (let x = -400; x <= 2200; x += 40) {
+    const y = gY - 82 - Math.sin((x - hOff) * 0.0042) * 48 - Math.cos((x - hOff) * 0.0085) * 20;
+    ctx.lineTo(x, y);
+  }
+  ctx.lineTo(2200, gY + 10);
+  ctx.closePath();
+  ctx.fill();
+
+  // Iconic rotating windmill on background hill
+  const wmX = 1430 + hOff * 0.2;
+  const wmY = gY - 122;
+  ctx.fillStyle = '#f5ede0';
+  ctx.beginPath();
+  ctx.moveTo(wmX - 28, wmY + 105);
+  ctx.lineTo(wmX - 16, wmY);
+  ctx.lineTo(wmX + 16, wmY);
+  ctx.lineTo(wmX + 28, wmY + 105);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = '#c2410c';
+  ctx.beginPath();
+  ctx.moveTo(wmX - 22, wmY + 2);
+  ctx.lineTo(wmX, wmY - 28);
+  ctx.lineTo(wmX + 22, wmY + 2);
+  ctx.closePath();
+  ctx.fill();
+  ctx.save();
+  ctx.translate(wmX, wmY + 12);
+  ctx.rotate(time * 0.55);
+  for (let i = 0; i < 4; i++) {
+    ctx.rotate(Math.PI / 2);
+    ctx.fillStyle = pal.trunk;
+    ctx.fillRect(-3, 0, 6, 58);
+    ctx.fillStyle = '#fef3c7';
+    ctx.fillRect(3, 14, 15, 40);
+  }
+  ctx.fillStyle = '#78350f';
+  ctx.beginPath();
+  ctx.arc(0, 0, 7, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  // Rolling foreground hills
+  ctx.fillStyle = pal.hillFront;
+  ctx.beginPath();
+  ctx.moveTo(-400, gY);
+  for (let x = -400; x <= 2200; x += 40) {
+    const y = gY - 34 - Math.sin(x * 0.0055 + 1.2) * 32 - Math.cos(x * 0.011) * 12;
+    ctx.lineTo(x, y);
+  }
+  ctx.lineTo(2200, gY + 10);
+  ctx.closePath();
+  ctx.fill();
+
+  // Stylized background trees
+  const treePositions = [60, 170, 420, 560, 690, 1340, 1520, 1660];
+  for (let i = 0; i < treePositions.length; i++) {
+    const tx = treePositions[i];
+    const scale = 0.78 + (i % 3) * 0.16;
+    ctx.save();
+    ctx.translate(tx, gY - 6);
+    ctx.scale(scale, scale);
+
+    ctx.fillStyle = pal.trunk;
+    ctx.fillRect(-7, -54, 14, 58);
+
+    if (theme === 'alpine' || i % 2 === 1) {
+      for (let t = 0; t < 3; t++) {
+        ctx.fillStyle = t % 2 === 0 ? pal.treeDark : pal.treeLight;
+        ctx.beginPath();
+        ctx.moveTo(0, -142 + t * 28);
+        ctx.lineTo(-34 + t * 5, -72 + t * 26);
+        ctx.lineTo(34 - t * 5, -72 + t * 26);
+        ctx.closePath();
+        ctx.fill();
+      }
+    } else {
+      ctx.fillStyle = pal.treeDark;
+      ctx.beginPath();
+      ctx.arc(0, -76, 36, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = pal.treeLight;
+      ctx.beginPath();
+      ctx.arc(-10, -84, 24, 0, Math.PI * 2);
+      ctx.arc(16, -78, 22, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  // Wooden ranch fence along the mid-lane
+  ctx.fillStyle = '#8b5e36';
+  ctx.fillRect(360, gY - 26, 360, 6);
+  ctx.fillRect(360, gY - 14, 360, 6);
+  for (let fx = 360; fx <= 720; fx += 60) {
+    ctx.fillStyle = '#6f4826';
+    ctx.fillRect(fx - 4, gY - 36, 8, 38);
+  }
+
+  // Solid layered ground + lush turf lip + wildflowers
+  const dirtGrad = ctx.createLinearGradient(0, gY, 0, gY + 320);
+  dirtGrad.addColorStop(0, pal.dirtTop);
+  dirtGrad.addColorStop(1, pal.dirtDeep);
+  ctx.fillStyle = dirtGrad;
+  ctx.fillRect(-500, gY + 12, 2800, 420);
+
+  // Subtle pebbles in soil
+  ctx.fillStyle = 'rgba(0,0,0,0.14)';
+  for (let sx = -200; sx <= 1900; sx += 95) {
+    ctx.beginPath();
+    ctx.ellipse(sx, gY + 42 + ((sx * 7) % 28), 16, 7, 0.1, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Grass edge
+  ctx.fillStyle = pal.grassEdge;
+  ctx.fillRect(-500, gY + 4, 2800, 14);
+  ctx.fillStyle = pal.grassTop;
+  ctx.fillRect(-500, gY - 2, 2800, 12);
+
+  // Crisp grass blades & little wildflowers along the ground
+  for (let gx = -240; gx <= 1850; gx += 48) {
+    ctx.fillStyle = pal.grassTop;
+    ctx.beginPath();
+    ctx.moveTo(gx, gY + 2);
+    ctx.lineTo(gx + 5, gY - 9);
+    ctx.lineTo(gx + 10, gY + 2);
+    ctx.fill();
+
+    if (gx % 144 === 0) {
+      ctx.fillStyle = pal.flower;
+      ctx.beginPath();
+      ctx.arc(gx + 18, gY - 4, 3.8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+}
+
+export function drawSlingshotBack(
+  ctx: CanvasRenderingContext2D,
+  pouchX: number,
+  pouchY: number,
+): void {
+  const sx = WORLD_2D.SLING_X;
+  const gY = WORLD_2D.GROUND_Y;
+
+  // Contact shadow mound
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.25)';
+  ctx.beginPath();
+  ctx.ellipse(sx, gY + 4, 42, 9, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Back prong (slightly darker for 2D depth)
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = '#3b210e';
+  ctx.lineWidth = 22;
+  ctx.beginPath();
+  ctx.moveTo(sx + 6, gY - 76);
+  ctx.lineTo(sx + 20, WORLD_2D.POUCH_Y - 2);
+  ctx.stroke();
+
+  ctx.strokeStyle = '#603519';
+  ctx.lineWidth = 14;
+  ctx.beginPath();
+  ctx.moveTo(sx + 6, gY - 76);
+  ctx.lineTo(sx + 20, WORLD_2D.POUCH_Y - 2);
+  ctx.stroke();
+
+  // Brass band tip
+  ctx.fillStyle = '#d4a04a';
+  ctx.fillRect(sx + 11, WORLD_2D.POUCH_Y - 8, 18, 8);
+
+  // Back elastic band (behind the bird!)
+  ctx.strokeStyle = '#2b190f';
+  ctx.lineWidth = 8.5;
+  ctx.beginPath();
+  ctx.moveTo(sx + 20, WORLD_2D.POUCH_Y - 4);
+  ctx.lineTo(pouchX, pouchY);
+  ctx.stroke();
+  ctx.restore();
+}
+
+export function drawSlingshotFront(
+  ctx: CanvasRenderingContext2D,
+  pouchX: number,
+  pouchY: number,
+): void {
+  const sx = WORLD_2D.SLING_X;
+  const gY = WORLD_2D.GROUND_Y;
+
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  // Leather pouch hugging the bird
+  ctx.fillStyle = '#5c3317';
+  ctx.strokeStyle = '#2d180a';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.roundRect(pouchX - 10, pouchY - 11, 14, 22, 5);
+  ctx.fill();
+  ctx.stroke();
+
+  // Front elastic band (over the bird!)
+  ctx.strokeStyle = '#3d2214';
+  ctx.lineWidth = 8.5;
+  ctx.beginPath();
+  ctx.moveTo(sx - 18, WORLD_2D.POUCH_Y - 4);
+  ctx.lineTo(pouchX - 3, pouchY);
+  ctx.stroke();
+
+  // Stone base collar
+  ctx.fillStyle = '#7c8b99';
+  ctx.strokeStyle = '#334155';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.roundRect(sx - 28, gY - 14, 56, 18, 6);
+  ctx.fill();
+  ctx.stroke();
+
+  // Main oak trunk + front fork
+  ctx.strokeStyle = '#3b210e';
+  ctx.lineWidth = 26;
+  ctx.beginPath();
+  ctx.moveTo(sx, gY - 10);
+  ctx.lineTo(sx, gY - 78);
+  ctx.lineTo(sx - 18, WORLD_2D.POUCH_Y - 2);
+  ctx.stroke();
+
+  ctx.strokeStyle = '#8b5228';
+  ctx.lineWidth = 17;
+  ctx.beginPath();
+  ctx.moveTo(sx, gY - 10);
+  ctx.lineTo(sx, gY - 78);
+  ctx.lineTo(sx - 18, WORLD_2D.POUCH_Y - 2);
+  ctx.stroke();
+
+  // Warm bark highlight
+  ctx.strokeStyle = 'rgba(255, 220, 175, 0.25)';
+  ctx.lineWidth = 5;
+  ctx.beginPath();
+  ctx.moveTo(sx - 4, gY - 16);
+  ctx.lineTo(sx - 4, gY - 78);
+  ctx.lineTo(sx - 21, WORLD_2D.POUCH_Y - 2);
+  ctx.stroke();
+
+  // Brass wraps
+  ctx.fillStyle = '#eab308';
+  ctx.strokeStyle = '#713f12';
+  ctx.lineWidth = 2;
+  ctx.fillRect(sx - 27, WORLD_2D.POUCH_Y - 8, 19, 8);
+  ctx.strokeRect(sx - 27, WORLD_2D.POUCH_Y - 8, 19, 8);
+  ctx.fillRect(sx - 15, gY - 78, 30, 9);
+  ctx.strokeRect(sx - 15, gY - 78, 30, 9);
+
+  ctx.restore();
+}
+
+export function drawBlock2D(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  material: BlockMaterial,
+  damaged: boolean,
+): void {
+  const hw = w / 2;
+  const hh = h / 2;
+
+  ctx.save();
+  if (material === 'glass') {
+    const grad = ctx.createLinearGradient(-hw, -hh, hw, hh);
+    grad.addColorStop(0, 'rgba(224,247,255,0.88)');
+    grad.addColorStop(0.5, 'rgba(125,211,252,0.68)');
+    grad.addColorStop(1, 'rgba(56,189,248,0.84)');
+    ctx.fillStyle = grad;
+    ctx.strokeStyle = '#0284c7';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.roundRect(-hw, -hh, w, h, 3);
+    ctx.fill();
+    ctx.stroke();
+
+    // Specular shine stripe
+    ctx.fillStyle = 'rgba(255,255,255,0.52)';
+    ctx.beginPath();
+    ctx.moveTo(-hw + 4, -hh + 2);
+    ctx.lineTo(-hw + Math.min(w * 0.42, 16), -hh + 2);
+    ctx.lineTo(-hw + 2, -hh + Math.min(h * 0.42, 18));
+    ctx.closePath();
+    ctx.fill();
+  } else if (material === 'stone') {
+    const grad = ctx.createLinearGradient(-hw, -hh, hw, hh);
+    grad.addColorStop(0, '#b0bcc7');
+    grad.addColorStop(1, '#778594');
+    ctx.fillStyle = grad;
+    ctx.strokeStyle = '#334155';
+    ctx.lineWidth = 2.8;
+    ctx.beginPath();
+    ctx.roundRect(-hw, -hh, w, h, 4);
+    ctx.fill();
+    ctx.stroke();
+
+    // Subtle ashlar bevel
+    ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(-hw + 4, -hh + 4, Math.max(2, w - 8), Math.max(2, h - 8));
+  } else if (material === 'tnt') {
+    ctx.fillStyle = '#dc2626';
+    ctx.strokeStyle = '#1f2937';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.roundRect(-hw, -hh, w, h, 5);
+    ctx.fill();
+    ctx.stroke();
+
+    // Cream center hazard band
+    ctx.fillStyle = '#fef3c7';
+    ctx.fillRect(-hw + 3, -10, w - 6, 20);
+    ctx.fillStyle = '#111827';
+    ctx.font = 'bold 14px Fredoka, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('TNT', 0, 1);
+
+    // Corner rivets
+    ctx.fillStyle = '#fbbf24';
+    for (const [rx, ry] of [
+      [-hw + 6, -hh + 6],
+      [hw - 6, -hh + 6],
+      [-hw + 6, hh - 6],
+      [hw - 6, hh - 6],
+    ]) {
+      ctx.beginPath();
+      ctx.arc(rx, ry, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else {
+    // Warm cedar wood plank
+    const grad = ctx.createLinearGradient(-hw, -hh, hw, hh);
+    grad.addColorStop(0, '#dfa05c');
+    grad.addColorStop(0.5, '#c9843e');
+    grad.addColorStop(1, '#ae6c2e');
+    ctx.fillStyle = grad;
+    ctx.strokeStyle = '#5c3412';
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.roundRect(-hw, -hh, w, h, 3);
+    ctx.fill();
+    ctx.stroke();
+
+    // Inner highlight grain line
+    ctx.strokeStyle = 'rgba(255, 228, 181, 0.34)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    if (w > h) {
+      ctx.moveTo(-hw + 6, -hh + 5);
+      ctx.lineTo(hw - 6, -hh + 5);
+    } else {
+      ctx.moveTo(-hw + 5, -hh + 6);
+      ctx.lineTo(-hw + 5, hh - 6);
+    }
+    ctx.stroke();
+
+    // Corner nail dots
+    ctx.fillStyle = '#4a2b12';
+    for (const [nx, ny] of [
+      [-hw + 5, -hh + 5],
+      [hw - 5, -hh + 5],
+      [-hw + 5, hh - 5],
+      [hw - 5, hh - 5],
+    ]) {
+      ctx.beginPath();
+      ctx.arc(nx, ny, 1.8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // Damage cracks overlay
+  if (damaged && material !== 'tnt') {
+    ctx.strokeStyle = material === 'glass' ? 'rgba(255,255,255,0.92)' : 'rgba(30,20,12,0.78)';
+    ctx.lineWidth = 2.2;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-hw * 0.4, -hh * 0.8);
+    ctx.lineTo(0, -hh * 0.1);
+    ctx.lineTo(hw * 0.35, hh * 0.55);
+    ctx.moveTo(0, -hh * 0.1);
+    ctx.lineTo(-hw * 0.45, hh * 0.45);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+export function drawBird2D(ctx: CanvasRenderingContext2D, type: BirdType, time = 0): void {
+  const r = BIRD_META[type].radius;
+  ctx.save();
+
+  // Tail feathers (at -X)
+  ctx.fillStyle = type === 'boomer' ? '#1e293b' : '#7f1d1d';
+  if (type === 'zephyr') ctx.fillStyle = '#0369a1';
+  if (type === 'boulder') ctx.fillStyle = '#78350f';
+  ctx.strokeStyle = '#0f172a';
+  ctx.lineWidth = 2;
+  for (let i = -1; i <= 1; i++) {
+    ctx.save();
+    ctx.rotate(i * 0.28);
+    ctx.beginPath();
+    ctx.roundRect(-r - 12, -3.5, 16, 7, 3);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Special crest / bomb fuse on top
+  if (type === 'boomer') {
+    ctx.strokeStyle = '#78350f';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(0, -r + 2);
+    ctx.quadraticCurveTo(4, -r - 12, -4, -r - 16);
+    ctx.stroke();
+
+    const pulse = 5 + Math.sin(time * 18) * 2;
+    ctx.fillStyle = '#f97316';
+    ctx.beginPath();
+    ctx.arc(-4, -r - 17, pulse, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#fef08a';
+    ctx.beginPath();
+    ctx.arc(-4, -r - 17, pulse * 0.5, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (type === 'boulder') {
+    // Armored bronze plume
+    ctx.fillStyle = '#eab308';
+    ctx.strokeStyle = '#451a03';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(-4, -r + 2);
+    ctx.lineTo(4, -r - 13);
+    ctx.lineTo(10, -r + 2);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  } else {
+    ctx.fillStyle = BIRD_META[type].color;
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.ellipse(-4, -r - 5, 5, 10, -0.35, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.ellipse(4, -r - 2, 4, 8, 0.25, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // Main body silhouette
+  ctx.lineWidth = 2.8;
+  ctx.strokeStyle = '#0f172a';
+  if (type === 'zephyr') {
+    // Sleek triangular dart body
+    const g = ctx.createLinearGradient(0, -r, 0, r);
+    g.addColorStop(0, '#38bdf8');
+    g.addColorStop(1, '#0284c7');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.moveTo(r + 6, 4);
+    ctx.quadraticCurveTo(-r * 0.4, -r * 1.15, -r * 1.05, r * 0.72);
+    ctx.quadraticCurveTo(0, r * 1.05, r + 6, 4);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  } else {
+    const grad = ctx.createRadialGradient(-r * 0.25, -r * 0.3, r * 0.15, 0, 0, r * 1.1);
+    if (type === 'ruby') {
+      grad.addColorStop(0, '#ff6b6b');
+      grad.addColorStop(1, '#c91d2b');
+    } else if (type === 'boomer') {
+      grad.addColorStop(0, '#64748b');
+      grad.addColorStop(1, '#1e293b');
+    } else {
+      grad.addColorStop(0, '#fbbf24');
+      grad.addColorStop(1, '#9a4408');
+    }
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // Soft cream belly
+  ctx.fillStyle = type === 'boomer' ? '#64748b' : type === 'zephyr' ? '#e0f2fe' : '#fdecc8';
+  ctx.beginPath();
+  ctx.ellipse(3, r * 0.56, r * 0.62, r * 0.36, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Boulder headband
+  if (type === 'boulder') {
+    ctx.strokeStyle = '#92400e';
+    ctx.lineWidth = 6;
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.85, Math.PI * 1.18, Math.PI * 1.88);
+    ctx.stroke();
+  }
+
+  // Eyes facing +X
+  const ex = type === 'zephyr' ? 2 : r * 0.28;
+  const ey = -r * 0.12;
+  ctx.fillStyle = '#ffffff';
+  ctx.strokeStyle = '#0f172a';
+  ctx.lineWidth = 2;
+  for (const ox of [-5, 7]) {
+    ctx.beginPath();
+    ctx.arc(ex + ox, ey, r * 0.24, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#0f172a';
+    ctx.beginPath();
+    ctx.arc(ex + ox + 2.5, ey + 0.5, r * 0.1, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+  }
+
+  // Determined angled eyebrows
+  ctx.strokeStyle = type === 'boulder' ? '#451a03' : '#0f172a';
+  ctx.lineWidth = 4.2;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(ex - 11, ey - 9);
+  ctx.lineTo(ex + 2, ey - 4);
+  ctx.lineTo(ex + 13, ey - 10);
+  ctx.stroke();
+
+  // Sculpted orange beak pointing right (+X)
+  ctx.fillStyle = '#f59e0b';
+  ctx.strokeStyle = '#0f172a';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(ex + 7, ey + 3);
+  ctx.lineTo(r + 12, ey + 7);
+  ctx.lineTo(ex + 7, ey + 15);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+export function drawPig2D(
+  ctx: CanvasRenderingContext2D,
+  type: PigType,
+  blinking: boolean,
+): void {
+  const r = PIG_STATS[type].radius;
+  ctx.save();
+
+  // Perked ears
+  ctx.fillStyle = '#6ad449';
+  ctx.strokeStyle = '#14532d';
+  ctx.lineWidth = 2.4;
+  for (const side of [-1, 1]) {
+    ctx.beginPath();
+    ctx.arc(side * r * 0.56, -r * 0.72, r * 0.28, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // Round body with juicy shading
+  const grad = ctx.createRadialGradient(-r * 0.25, -r * 0.3, r * 0.15, 0, 0, r * 1.05);
+  if (type === 'king') {
+    grad.addColorStop(0, '#86efac');
+    grad.addColorStop(1, '#22a34a');
+  } else {
+    grad.addColorStop(0, '#9be86a');
+    grad.addColorStop(1, '#4ea832');
+  }
+  ctx.fillStyle = grad;
+  ctx.strokeStyle = '#14532d';
+  ctx.lineWidth = 2.8;
+  ctx.beginPath();
+  ctx.arc(0, 0, r, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Guard helmet
+  if (type === 'guard') {
+    ctx.fillStyle = '#64748b';
+    ctx.strokeStyle = '#1e293b';
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.arc(0, -2, r * 1.03, Math.PI * 1.02, Math.PI * 1.98);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(-5, -r - 2);
+    ctx.lineTo(0, -r - 14);
+    ctx.lineTo(5, -r - 2);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // King crown
+  if (type === 'king') {
+    ctx.fillStyle = '#facc15';
+    ctx.strokeStyle = '#854d0e';
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.56, -r + 4);
+    ctx.lineTo(-r * 0.68, -r - 18);
+    ctx.lineTo(-r * 0.24, -r - 6);
+    ctx.lineTo(0, -r - 22);
+    ctx.lineTo(r * 0.24, -r - 6);
+    ctx.lineTo(r * 0.68, -r - 18);
+    ctx.lineTo(r * 0.56, -r + 4);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // Goofy eyes facing -X (toward player slingshot!)
+  for (const ox of [-r * 0.34, r * 0.16]) {
+    const ey = -r * 0.1;
+    if (blinking) {
+      ctx.strokeStyle = '#14532d';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(ox - 5, ey);
+      ctx.lineTo(ox + 5, ey);
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = '#14532d';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(ox, ey, r * 0.22, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#14532d';
+      ctx.beginPath();
+      ctx.arc(ox - 2.2, ey + 0.5, r * 0.09, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // Big iconic snout facing left
+  ctx.fillStyle = '#bef287';
+  ctx.strokeStyle = '#166534';
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  ctx.ellipse(-r * 0.14, r * 0.2, r * 0.42, r * 0.3, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Nostrils
+  ctx.fillStyle = '#14532d';
+  for (const nx of [-r * 0.26, -r * 0.02]) {
+    ctx.beginPath();
+    ctx.ellipse(nx, r * 0.18, r * 0.08, r * 0.11, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // King mustache
+  if (type === 'king') {
+    ctx.fillStyle = '#3f2e1f';
+    ctx.beginPath();
+    ctx.ellipse(-r * 0.34, r * 0.48, 12, 5, -0.2, 0, Math.PI * 2);
+    ctx.ellipse(r * 0.06, r * 0.48, 12, 5, 0.2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.restore();
+}

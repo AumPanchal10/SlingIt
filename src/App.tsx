@@ -1,0 +1,206 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { GameHud } from './components/GameHud';
+import { StartMenu } from './components/StartMenu';
+import { WebcamPreview } from './components/WebcamPreview';
+import { soundEngine } from './game/audio';
+import { FeatherFling2DEngine } from './game/engine2d';
+import { HandTracker } from './game/handTracker';
+import { loadProgress } from './game/levels';
+import type {
+  CameraStatus,
+  GameHudSnapshot,
+  GestureKind,
+  LevelProgress,
+} from './game/types';
+
+const INITIAL_HUD: GameHudSnapshot = {
+  phase: 'menu',
+  levelId: 1,
+  levelName: 'Meadow Outpost',
+  levelSubtitle: 'Topple your first timber shelter',
+  theme: 'meadow',
+  score: 0,
+  bestScore: 0,
+  pigsAlive: 2,
+  pigsTotal: 2,
+  birdsRemaining: ['ruby', 'zephyr'],
+  activeBird: 'ruby',
+  abilityReady: false,
+  isAiming: false,
+  aimSource: 'none',
+  powerPct: 0,
+  yawDeg: 0,
+  pitchDeg: 0,
+  slowMotion: false,
+  starsEarned: 0,
+  bonusBirds: 0,
+  handCursor: { x: 0.5, y: 0.5, visible: false, pinching: false },
+  popups: [],
+  muted: false,
+  progressHint: '',
+};
+
+export default function App() {
+  const mountRef = useRef<HTMLDivElement | null>(null);
+  const engineRef = useRef<FeatherFling2DEngine | null>(null);
+  const trackerRef = useRef<HandTracker | null>(null);
+
+  const [hud, setHud] = useState<GameHudSnapshot>(INITIAL_HUD);
+  const [progress, setProgress] = useState<Record<number, LevelProgress>>(() => loadProgress());
+  const [camStatus, setCamStatus] = useState<CameraStatus>('idle');
+  const [camError, setCamError] = useState('');
+  const [gesture, setGesture] = useState<GestureKind>('none');
+  const [hasHand, setHasHand] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  // Initialize Three.js + cannon-es engine & MediaPipe HandTracker once
+  useEffect(() => {
+    const mount = mountRef.current;
+    if (!mount) return;
+
+    const engine = new FeatherFling2DEngine(mount, (snapshot) => {
+      setHud(snapshot);
+      if (snapshot.phase === 'victory') {
+        setProgress(loadProgress());
+      }
+    });
+    engineRef.current = engine;
+
+    const tracker = new HandTracker({
+      onStatus: (status, msg) => {
+        setCamStatus(status);
+        setCamError(msg);
+      },
+      onHand: (state) => {
+        setHasHand(state.hasHand);
+        setGesture(state.gesture);
+        engineRef.current?.applyHandInput(state);
+      },
+    });
+    trackerRef.current = tracker;
+
+    const onFullscreenChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      const eng = engineRef.current;
+      if (!eng) return;
+      if (e.code === 'Space') {
+        e.preventDefault();
+        eng.triggerBirdAbility();
+      } else if (e.key === 'r' || e.key === 'R') {
+        eng.restartLevel();
+      } else if (e.key === 'm' || e.key === 'M') {
+        soundEngine.toggleMute();
+      } else if (e.key === 'Escape') {
+        eng.resetAim();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('fullscreenchange', onFullscreenChange);
+      tracker.dispose();
+      trackerRef.current = null;
+      engine.dispose();
+      engineRef.current = null;
+    };
+  }, []);
+
+  const handleAttachWebcam = useCallback(
+    (video: HTMLVideoElement | null, overlay: HTMLCanvasElement | null) => {
+      trackerRef.current?.attachElements(video, overlay);
+    },
+    [],
+  );
+
+  const handleStart = useCallback(() => {
+    soundEngine.unlock();
+    engineRef.current?.startGame(1);
+    // Request webcam permission smoothly on Start press (falls back cleanly to mouse if denied)
+    void trackerRef.current?.start();
+  }, []);
+
+  const handleSelectLevel = useCallback((levelId: number) => {
+    soundEngine.unlock();
+    engineRef.current?.startGame(levelId);
+    if (trackerRef.current && trackerRef.current.getStatus() === 'idle') {
+      void trackerRef.current.start();
+    }
+  }, []);
+
+  const handleRetryCamera = useCallback(() => {
+    void trackerRef.current?.start();
+  }, []);
+
+  const handleToggleFullscreen = useCallback(() => {
+    if (!document.fullscreenElement) {
+      void document.documentElement.requestFullscreen?.().catch(() => {});
+    } else {
+      void document.exitFullscreen?.().catch(() => {});
+    }
+  }, []);
+
+  const handleToggleMute = useCallback(() => {
+    soundEngine.unlock();
+    const muted = soundEngine.toggleMute();
+    setHud((prev) => ({ ...prev, muted }));
+  }, []);
+
+  const showMenu = hud.phase === 'menu' || hud.phase === 'level_select';
+
+  return (
+    <div className="relative h-screen w-screen overflow-hidden bg-sky-200 select-none">
+      {/* Isolated WebGL canvas container */}
+      <div ref={mountRef} className="h-full w-full cursor-grab active:cursor-grabbing" />
+
+      {/* Start Menu & Level Select */}
+      {showMenu && (
+        <StartMenu
+          mode={hud.phase === 'level_select' ? 'level_select' : 'menu'}
+          progress={progress}
+          isFullscreen={isFullscreen}
+          onStart={handleStart}
+          onSelectLevel={handleSelectLevel}
+          onOpenLevelSelect={() => engineRef.current?.openLevelSelect()}
+          onBackToMenu={() => engineRef.current?.openMenu()}
+          onToggleFullscreen={handleToggleFullscreen}
+        />
+      )}
+
+      {/* Active Gameplay HUD */}
+      {!showMenu && (
+        <>
+          <GameHud
+            hud={hud}
+            isFullscreen={isFullscreen}
+            onRestart={() => engineRef.current?.restartLevel()}
+            onOpenLevels={() => {
+              setProgress(loadProgress());
+              engineRef.current?.openLevelSelect();
+            }}
+            onNextLevel={() => engineRef.current?.nextLevel()}
+            onTriggerAbility={() => engineRef.current?.triggerBirdAbility()}
+            onToggleMute={handleToggleMute}
+            onToggleFullscreen={handleToggleFullscreen}
+          />
+
+          {/* Compact bottom-left Webcam Hand Tracking Preview */}
+          <div className="pointer-events-none fixed bottom-4 left-4 z-20">
+            <WebcamPreview
+              status={camStatus}
+              errorMessage={camError}
+              gesture={gesture}
+              hasHand={hasHand}
+              onAttach={handleAttachWebcam}
+              onRetryCamera={handleRetryCamera}
+            />
+          </div>
+        </>
+      )}
+    </div>
+  );
+}

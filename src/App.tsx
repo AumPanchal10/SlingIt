@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { CharacterSelect } from './components/CharacterSelect';
 import { GameHud } from './components/GameHud';
 import { StartMenu } from './components/StartMenu';
 import { WebcamPreview } from './components/WebcamPreview';
@@ -7,6 +8,7 @@ import { FeatherFling2DEngine } from './game/engine2d';
 import { HandTracker } from './game/handTracker';
 import { loadProgress } from './game/levels';
 import type {
+  BirdType,
   CameraStatus,
   GameHudSnapshot,
   GestureKind,
@@ -23,8 +25,8 @@ const INITIAL_HUD: GameHudSnapshot = {
   bestScore: 0,
   pigsAlive: 2,
   pigsTotal: 2,
-  birdsRemaining: ['ruby', 'zephyr'],
-  activeBird: 'ruby',
+  birdsRemaining: ['chuck', 'blues'],
+  activeBird: 'red',
   abilityReady: false,
   isAiming: false,
   aimSource: 'none',
@@ -55,6 +57,10 @@ export default function App() {
   const [hasHand, setHasHand] = useState(false);
   const [showOverlay, setShowOverlay] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [customizingLevelId, setCustomizingLevelId] = useState<number | null>(null);
+  const [characterSelectReturnTo, setCharacterSelectReturnTo] = useState<'menu' | 'level_select'>(
+    'menu',
+  );
 
   // Initialize FeatherFling2DEngine (Canvas 2D + Matter.js) & MediaPipe HandTracker once
   useEffect(() => {
@@ -121,6 +127,7 @@ export default function App() {
   );
 
   const handleStart = useCallback(() => {
+    setCustomizingLevelId(null);
     soundEngine.unlock();
     engineRef.current?.startGame(1);
     // Request webcam permission smoothly on Start press (falls back cleanly to mouse if denied)
@@ -130,8 +137,30 @@ export default function App() {
   }, []);
 
   const handleSelectLevel = useCallback((levelId: number) => {
+    setCustomizingLevelId(null);
     soundEngine.unlock();
     engineRef.current?.startGame(levelId);
+    if (
+      !cameraDisabledByUserRef.current &&
+      trackerRef.current &&
+      trackerRef.current.getStatus() === 'idle'
+    ) {
+      void trackerRef.current.start();
+    }
+  }, []);
+
+  const handleOpenCharacterSelect = useCallback(
+    (levelId: number, returnTo: 'menu' | 'level_select') => {
+      setCharacterSelectReturnTo(returnTo);
+      setCustomizingLevelId(levelId);
+    },
+    [],
+  );
+
+  const handleLaunchCustomSquad = useCallback((levelId: number, squad: BirdType[]) => {
+    setCustomizingLevelId(null);
+    soundEngine.unlock();
+    engineRef.current?.startGame(levelId, squad);
     if (
       !cameraDisabledByUserRef.current &&
       trackerRef.current &&
@@ -176,12 +205,27 @@ export default function App() {
   const showMenu = hud.phase === 'menu' || hud.phase === 'level_select';
 
   return (
-    <div className="relative h-screen w-screen overflow-hidden bg-sky-200 select-none">
+    <div className="relative h-[100dvh] w-full overflow-hidden bg-sky-200 select-none">
       {/* Isolated 2D Canvas container */}
       <div ref={mountRef} className="h-full w-full cursor-grab active:cursor-grabbing" />
 
-      {/* Start Menu & Level Select */}
-      {showMenu && (
+      {/* Start Menu, Level Select & Character Select */}
+      {showMenu && customizingLevelId !== null && (
+        <CharacterSelect
+          levelId={customizingLevelId}
+          onBack={() => {
+            setCustomizingLevelId(null);
+            if (characterSelectReturnTo === 'level_select') {
+              engineRef.current?.openLevelSelect();
+            } else {
+              engineRef.current?.openMenu();
+            }
+          }}
+          onLaunch={handleLaunchCustomSquad}
+        />
+      )}
+
+      {showMenu && customizingLevelId === null && (
         <StartMenu
           mode={hud.phase === 'level_select' ? 'level_select' : 'menu'}
           progress={progress}
@@ -189,6 +233,8 @@ export default function App() {
           onStart={handleStart}
           onSelectLevel={handleSelectLevel}
           onOpenLevelSelect={() => engineRef.current?.openLevelSelect()}
+          onOpenCharacterSelect={(levelId) => handleOpenCharacterSelect(levelId, 'menu')}
+          onCustomizeLevel={(levelId) => handleOpenCharacterSelect(levelId, 'level_select')}
           onBackToMenu={() => engineRef.current?.openMenu()}
           onToggleFullscreen={handleToggleFullscreen}
         />

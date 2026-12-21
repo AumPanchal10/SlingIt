@@ -1,3 +1,4 @@
+import { useEffect, useId, useRef, useState } from 'react';
 import {
   Grid2x2,
   Maximize,
@@ -10,7 +11,12 @@ import {
   Zap,
 } from 'lucide-react';
 import { LEVELS } from '../game/levels';
-import { BIRD_META, type BirdType, type GameHudSnapshot } from '../game/types';
+import {
+  BIRD_META,
+  type BirdType,
+  type GameHudSnapshot,
+  type PredictedTarget,
+} from '../game/types';
 import { BirdPortrait, PigPortrait } from './CharacterPortraits';
 
 interface GameHudProps {
@@ -46,11 +52,32 @@ const CONFETTI_PIECES = [
 ];
 
 const ABILITY_BUTTON_STYLES: Record<BirdType, string> = {
-  ruby: 'from-rose-400 to-red-600 text-white border-red-800',
-  zephyr: 'from-sky-300 to-sky-500 text-slate-950 border-sky-700',
-  boomer: 'from-orange-400 to-rose-600 text-white border-rose-800',
-  boulder: 'from-amber-300 to-amber-500 text-slate-950 border-amber-700',
+  red: 'from-rose-400 to-red-600 text-white border-red-800',
+  chuck: 'from-yellow-300 to-amber-500 text-slate-950 border-amber-700',
+  bomb: 'from-orange-400 to-rose-600 text-white border-rose-800',
+  blues: 'from-sky-300 to-blue-500 text-slate-950 border-blue-700',
+  matilda: 'from-slate-100 to-amber-200 text-slate-950 border-amber-500',
+  terence: 'from-red-500 to-red-800 text-white border-red-950',
+  hal: 'from-emerald-400 to-green-600 text-slate-950 border-green-800',
+  bubbles: 'from-amber-300 to-orange-500 text-slate-950 border-orange-700',
+  stella: 'from-pink-300 to-pink-500 text-slate-950 border-pink-700',
+  silver: 'from-slate-200 to-sky-400 text-slate-950 border-slate-600',
 };
+
+const TARGET_LABELS: Record<PredictedTarget, { label: string; colorClass: string }> = {
+  none: { label: 'Open sky', colorClass: 'text-slate-400' },
+  ground: { label: 'Hits ground', colorClass: 'text-slate-300' },
+  wood: { label: 'Target: Wood', colorClass: 'text-amber-300' },
+  glass: { label: 'Target: Glass', colorClass: 'text-sky-300' },
+  stone: { label: 'Target: Stone', colorClass: 'text-slate-200' },
+  tnt: { label: 'Target: TNT', colorClass: 'text-orange-300' },
+  pig: { label: 'Target: Pig', colorClass: 'text-emerald-300' },
+};
+
+function prefersReducedMotion(): boolean {
+  if (typeof window === 'undefined' || !window.matchMedia) return false;
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
 
 export function GameHud({
   hud,
@@ -63,11 +90,79 @@ export function GameHud({
   onToggleFullscreen,
 }: GameHudProps) {
   const showOverlayModal = hud.phase === 'victory' || hud.phase === 'failed';
+  const modalTitleId = useId();
+  const primaryActionRef = useRef<HTMLButtonElement | null>(null);
   const currentLevel = LEVELS.find((l) => l.id === hud.levelId);
-  const firstStarTarget = currentLevel?.starThresholds[0] ?? 0;
+  const thresholds = currentLevel?.starThresholds ?? [6000, 11000, 17000];
+  const firstStarTarget = thresholds[0];
+  const maxThreshold = Math.max(1, thresholds[2]);
   const bonusScore = hud.phase === 'victory' ? hud.bonusBirds * 3500 : 0;
   const fortScore = Math.max(0, hud.score - bonusScore);
   const bestDisplayed = Math.max(hud.bestScore, hud.score);
+
+  const blocksTotal = hud.blocksTotal ?? 0;
+  const blocksDestroyed = hud.blocksDestroyed ?? 0;
+  const destructionPct =
+    blocksTotal > 0 ? Math.min(100, Math.round((blocksDestroyed / blocksTotal) * 100)) : 0;
+  const birdsUsed = hud.birdsUsed ?? 0;
+  const birdsTotal = hud.birdsTotal ?? (hud.birdsRemaining.length + (hud.activeBird ? 1 : 0));
+  const abilitiesUsed = hud.abilitiesUsed ?? 0;
+  const targetMeta = TARGET_LABELS[hud.predictedTarget ?? 'none'];
+
+  // Animated score count-up & star-by-star reward sequence for victory
+  const [animProgress, setAnimProgress] = useState(1);
+  const [revealedStars, setRevealedStars] = useState(0);
+
+  useEffect(() => {
+    if (showOverlayModal) {
+      primaryActionRef.current?.focus();
+    }
+  }, [showOverlayModal, hud.phase]);
+
+  useEffect(() => {
+    if (hud.phase !== 'victory') {
+      setAnimProgress(1);
+      setRevealedStars(0);
+      return;
+    }
+
+    if (prefersReducedMotion()) {
+      setAnimProgress(1);
+      setRevealedStars(hud.starsEarned);
+      return;
+    }
+
+    setAnimProgress(0);
+    setRevealedStars(0);
+
+    let rafId = 0;
+    const durationMs = 880;
+    const startTs = performance.now();
+    const tick = (now: number) => {
+      const t = Math.min(1, (now - startTs) / durationMs);
+      // Ease-out cubic for snappy landing
+      setAnimProgress(1 - Math.pow(1 - t, 3));
+      if (t < 1) {
+        rafId = requestAnimationFrame(tick);
+      }
+    };
+    rafId = requestAnimationFrame(tick);
+
+    const timers: number[] = [];
+    for (let s = 1; s <= hud.starsEarned; s++) {
+      timers.push(window.setTimeout(() => setRevealedStars(s), 220 + (s - 1) * 320));
+    }
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      for (const id of timers) window.clearTimeout(id);
+    };
+  }, [hud.phase, hud.levelId, hud.starsEarned, hud.score]);
+
+  const displayedFort = Math.round(fortScore * animProgress);
+  const displayedBonus = Math.round(bonusScore * animProgress);
+  const displayedTotal = Math.round(hud.score * animProgress);
+  const thresholdFillPct = Math.min(100, Math.round((displayedTotal / maxThreshold) * 100));
 
   return (
     <div className="pointer-events-none absolute inset-0 z-10 overflow-hidden">
@@ -135,15 +230,15 @@ export function GameHud({
             </span>
             <span>{hud.levelName}</span>
           </div>
-          <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] sm:text-xs font-semibold text-slate-200 tabular-nums">
+          <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] sm:text-xs font-semibold text-slate-200 tabular-nums">
             <span>
               <span className="text-slate-400 font-medium mr-1">Score</span>
               {hud.score.toLocaleString()}
             </span>
-            <span aria-hidden="true" className="hidden sm:inline text-white/30">
+            <span aria-hidden="true" className="text-white/30">
               ·
             </span>
-            <span className="hidden sm:inline">
+            <span>
               <span className="text-slate-400 font-medium mr-1">Best</span>
               {bestDisplayed.toLocaleString()}
             </span>
@@ -225,9 +320,9 @@ export function GameHud({
           </div>
         )}
 
-        {/* Live Power Meter while stretching the slingshot */}
+        {/* Live Power Meter & predicted target readout while stretching the slingshot */}
         {hud.isAiming && (
-          <div className="w-60 sm:w-64 rounded-2xl bg-slate-950/86 px-4 py-2.5 text-white shadow-xl border border-white/15 backdrop-blur-sm">
+          <div className="w-60 sm:w-68 rounded-2xl bg-slate-950/88 px-4 py-2.5 text-white shadow-xl border border-white/15 backdrop-blur-sm">
             <div className="mb-1 flex items-center justify-between text-xs font-semibold tabular-nums">
               <span className="text-amber-300">
                 {hud.aimSource === 'hand' ? 'Hand Power' : 'Power'} {hud.powerPct}%
@@ -247,6 +342,12 @@ export function GameHud({
                         : '#38bdf8',
                 }}
               />
+            </div>
+            <div className="mt-1.5 flex items-center justify-between text-[11px] font-semibold">
+              <span className={targetMeta.colorClass}>{targetMeta.label}</span>
+              <span className="text-slate-400">
+                {hud.aimSource === 'hand' ? 'Release pinch to fire' : 'Release to fire'}
+              </span>
             </div>
           </div>
         )}
@@ -309,7 +410,7 @@ export function GameHud({
       {/* Full-screen Victory Celebration / Failure Overlay */}
       {showOverlayModal && (
         <div
-          className={`pointer-events-auto animate-backdrop-in fixed inset-0 z-30 flex items-center justify-center overflow-hidden p-4 pb-[max(1rem,env(safe-area-inset-bottom))] ${
+          className={`pointer-events-auto animate-backdrop-in fixed inset-0 z-30 flex items-center justify-center overflow-y-auto p-3 pb-[max(1rem,env(safe-area-inset-bottom))] sm:p-4 ${
             hud.phase === 'victory' ? 'bg-slate-950/64 backdrop-blur-xs' : 'bg-rose-950/62 backdrop-blur-xs'
           }`}
         >
@@ -356,7 +457,10 @@ export function GameHud({
           )}
 
           <div
-            className={`animate-modal-in relative w-full max-w-md rounded-3xl bg-slate-950/92 p-6 sm:p-8 text-center text-white shadow-2xl border ${
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby={modalTitleId}
+            className={`animate-modal-in relative my-auto w-full max-w-md max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-3xl bg-slate-950/92 p-5 sm:p-8 text-center text-white shadow-2xl border ${
               hud.phase === 'victory' ? 'border-amber-300/40' : 'border-rose-400/35'
             }`}
           >
@@ -365,6 +469,7 @@ export function GameHud({
             </div>
 
             <h2
+              id={modalTitleId}
               className={`mt-1 font-display text-3xl sm:text-4xl font-bold ${
                 hud.phase === 'victory'
                   ? 'text-amber-300'
@@ -382,23 +487,62 @@ export function GameHud({
 
             {/* Star celebration row (Victory) or surviving pigs row (Failed) */}
             {hud.phase === 'victory' ? (
-              <div className="my-5 sm:my-6 flex items-center justify-center gap-3 sm:gap-4">
-                {[1, 2, 3].map((n) => {
-                  const earned = n <= hud.starsEarned;
-                  return (
-                    <Star
-                      key={n}
-                      className={`${
-                        n === 2 ? 'h-14 w-14 sm:h-16 sm:w-16 -mt-3' : 'h-11 w-11 sm:h-13 sm:w-13'
-                      } ${
-                        earned
-                          ? 'fill-amber-400 text-amber-300 animate-star-pop drop-shadow-[0_0_16px_rgba(251,191,36,0.72)]'
-                          : 'text-slate-700'
-                      }`}
-                      style={earned ? { animationDelay: `${(n - 1) * 140}ms` } : undefined}
+              <div className="my-4 sm:my-5 flex flex-col items-center gap-3">
+                <div className="flex items-center justify-center gap-3 sm:gap-4">
+                  {[1, 2, 3].map((n) => {
+                    const earned = n <= hud.starsEarned;
+                    const lit = earned && n <= revealedStars;
+                    return (
+                      <div key={n} className="relative flex items-center justify-center">
+                        {lit && (
+                          <span
+                            aria-hidden="true"
+                            className="animate-star-burst pointer-events-none absolute inset-0 rounded-full border-2 border-amber-300"
+                          />
+                        )}
+                        <Star
+                          className={`${
+                            n === 2 ? 'h-14 w-14 sm:h-16 sm:w-16 -mt-3' : 'h-11 w-11 sm:h-13 sm:w-13'
+                          } transition-colors duration-200 ${
+                            lit
+                              ? 'fill-amber-400 text-amber-300 animate-star-pop drop-shadow-[0_0_16px_rgba(251,191,36,0.72)]'
+                              : 'text-slate-700'
+                          }`}
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Star threshold progress bar */}
+                <div className="w-full max-w-[260px]">
+                  <div className="relative h-2 w-full rounded-full bg-slate-800">
+                    <div
+                      className="h-full rounded-full bg-gradient-to-r from-amber-400 via-yellow-300 to-emerald-300 transition-[width] duration-75"
+                      style={{ width: `${thresholdFillPct}%` }}
                     />
-                  );
-                })}
+                    {thresholds.map((t, idx) => {
+                      const pct = Math.min(100, (t / maxThreshold) * 100);
+                      const reached = displayedTotal >= t;
+                      return (
+                        <span
+                          key={t}
+                          aria-hidden="true"
+                          className={`absolute top-1/2 h-3.5 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full ${
+                            reached ? 'bg-white shadow-[0_0_6px_rgba(255,255,255,0.85)]' : 'bg-slate-600'
+                          }`}
+                          style={{ left: `${pct}%` }}
+                          title={`${idx + 1} star: ${t.toLocaleString()}`}
+                        />
+                      );
+                    })}
+                  </div>
+                  <div className="mt-1 flex items-center justify-between text-[10px] font-semibold text-slate-400 tabular-nums">
+                    <span>{thresholds[0].toLocaleString()}</span>
+                    <span>{thresholds[1].toLocaleString()}</span>
+                    <span>{thresholds[2].toLocaleString()}</span>
+                  </div>
+                </div>
               </div>
             ) : (
               <div className="my-5 flex flex-col items-center gap-2">
@@ -410,13 +554,49 @@ export function GameHud({
                 <p className="text-sm font-medium text-slate-300 tabular-nums">
                   {hud.pigsAlive} {hud.pigsAlive === 1 ? 'pig' : 'pigs'} left standing
                 </p>
+                {hud.shotFeedback && (
+                  <p className="max-w-xs text-xs font-medium text-sky-200">{hud.shotFeedback}</p>
+                )}
               </div>
             )}
 
             {hud.phase === 'victory' && hud.starsEarned === 0 && (
-              <p className="-mt-2 mb-4 text-xs font-medium text-slate-300 tabular-nums">
+              <p className="-mt-1 mb-3 text-xs font-medium text-slate-300 tabular-nums">
                 Next level unlocked! Reach {firstStarTarget.toLocaleString()} points to earn your first star.
               </p>
+            )}
+
+            {/* Performance statistics strip (Victory) */}
+            {hud.phase === 'victory' && (
+              <div
+                className="animate-stat-rise mb-4 grid grid-cols-4 gap-2 border-t border-white/10 pt-3 text-center tabular-nums"
+                style={{ animationDelay: '180ms' }}
+              >
+                <div>
+                  <div className="text-[10px] font-medium text-slate-400">Destroyed</div>
+                  <div className="font-display text-base font-bold text-amber-300">
+                    {destructionPct}%
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-medium text-slate-400">Birds</div>
+                  <div className="font-display text-base font-bold text-white">
+                    {birdsUsed}/{Math.max(birdsUsed, birdsTotal)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-medium text-slate-400">Abilities</div>
+                  <div className="font-display text-base font-bold text-sky-300">
+                    {abilitiesUsed}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-medium text-slate-400">Saved</div>
+                  <div className="font-display text-base font-bold text-emerald-300">
+                    +{hud.bonusBirds}
+                  </div>
+                </div>
+              </div>
             )}
 
             {/* Score breakdown (clean unboxed rows) */}
@@ -426,7 +606,7 @@ export function GameHud({
                   <div className="flex items-center justify-between text-slate-300">
                     <span>Fort Score</span>
                     <span className="font-semibold text-white">
-                      {fortScore.toLocaleString()}
+                      {displayedFort.toLocaleString()}
                     </span>
                   </div>
                   <div className="flex items-center justify-between text-slate-300">
@@ -437,7 +617,7 @@ export function GameHud({
                           {Array.from({ length: Math.min(hud.bonusBirds, 4) }).map((_, idx) => (
                             <BirdPortrait
                               key={idx}
-                              type={hud.birdsRemaining[idx] ?? hud.activeBird ?? 'ruby'}
+                              type={hud.birdsRemaining[idx] ?? hud.activeBird ?? 'red'}
                               className="h-4.5 w-4.5"
                             />
                           ))}
@@ -445,15 +625,16 @@ export function GameHud({
                       )}
                     </span>
                     <span className="font-semibold text-emerald-300">
-                      +{bonusScore.toLocaleString()}
+                      +{displayedBonus.toLocaleString()}
                     </span>
                   </div>
                   <div className="mt-1 flex items-baseline justify-between border-t border-white/10 pt-2">
-                    <span className="text-xs font-semibold text-slate-300">
-                      Total Score
-                    </span>
-                    <span className="font-display text-3xl font-bold text-white">
-                      {hud.score.toLocaleString()}
+                    <span className="text-xs font-semibold text-slate-300">Total Score</span>
+                    <span
+                      className="font-display text-3xl font-bold text-white"
+                      aria-label={`Total score ${hud.score.toLocaleString()}`}
+                    >
+                      {displayedTotal.toLocaleString()}
                     </span>
                   </div>
                   <div className="text-right text-xs text-slate-400">
@@ -468,6 +649,14 @@ export function GameHud({
                       {hud.score.toLocaleString()}
                     </div>
                   </div>
+                  {blocksTotal > 0 && (
+                    <div className="text-center">
+                      <div className="text-[11px] font-medium text-slate-400">Destroyed</div>
+                      <div className="font-display text-xl font-bold text-amber-300">
+                        {destructionPct}%
+                      </div>
+                    </div>
+                  )}
                   <div className="text-right">
                     <div className="text-[11px] font-medium text-slate-400">Best</div>
                     <div className="font-display text-2xl font-bold text-slate-200">
@@ -501,6 +690,7 @@ export function GameHud({
                   </button>
 
                   <button
+                    ref={primaryActionRef}
                     type="button"
                     onClick={onNextLevel}
                     className="font-display flex min-h-[48px] items-center justify-center gap-2 rounded-2xl bg-gradient-to-b from-amber-300 to-orange-500 px-7 py-2.5 text-base font-bold text-slate-950 border-b-4 border-orange-700 hover:brightness-105 active:translate-y-0.5 transition-all cursor-pointer whitespace-nowrap"
@@ -521,6 +711,7 @@ export function GameHud({
                   </button>
 
                   <button
+                    ref={primaryActionRef}
                     type="button"
                     onClick={onRestart}
                     className="font-display flex min-h-[48px] items-center justify-center gap-2 rounded-2xl bg-gradient-to-b from-amber-300 to-orange-500 px-7 py-2.5 text-base font-bold text-slate-950 border-b-4 border-orange-700 hover:brightness-105 active:translate-y-0.5 transition-all cursor-pointer whitespace-nowrap"

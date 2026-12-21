@@ -52,6 +52,7 @@ export class HandTracker {
   private lastVideoTime = -1;
   private running = false;
   private initPromise: Promise<void> | null = null;
+  private landmarkerPromise: Promise<HandLandmarker> | null = null;
   private sessionId = 0;
   private disposed = false;
 
@@ -131,17 +132,18 @@ export class HandTracker {
   }
 
   private releaseStream(target?: MediaStream | null): void {
+    const isCurrentStream = !target || target === this.stream;
     const stream = target ?? this.stream;
     if (stream) {
       for (const track of stream.getTracks()) {
         track.removeEventListener('ended', this.handleTrackEnded);
         track.stop();
       }
-      if (!target || target === this.stream) {
+      if (isCurrentStream) {
         this.stream = null;
       }
     }
-    if ((!target || target === this.stream) && this.video) {
+    if (isCurrentStream && this.video) {
       this.video.srcObject = null;
     }
   }
@@ -183,6 +185,72 @@ export class HandTracker {
     return promise;
   }
 
+  private ensureLandmarker(): Promise<HandLandmarker> {
+    if (this.landmarker) {
+      return Promise.resolve(this.landmarker);
+    }
+    if (this.landmarkerPromise) {
+      return this.landmarkerPromise;
+    }
+
+    const loadPromise = (async () => {
+      const vision = await FilesetResolver.forVisionTasks(WASM_CDN);
+      if (this.disposed) {
+        throw new Error('HandTracker disposed');
+      }
+
+      let created: HandLandmarker;
+      try {
+        created = await HandLandmarker.createFromOptions(vision, {
+          baseOptions: {
+            modelAssetPath: MODEL_URL,
+            delegate: 'GPU',
+          },
+          runningMode: 'VIDEO',
+          numHands: 1,
+          minHandDetectionConfidence: 0.55,
+          minHandPresenceConfidence: 0.55,
+          minTrackingConfidence: 0.5,
+        });
+      } catch {
+        if (this.disposed) {
+          throw new Error('HandTracker disposed');
+        }
+        // Graceful fallback to CPU delegate for laptops/VMs without WebGL delegate support
+        created = await HandLandmarker.createFromOptions(vision, {
+          baseOptions: {
+            modelAssetPath: MODEL_URL,
+            delegate: 'CPU',
+          },
+          runningMode: 'VIDEO',
+          numHands: 1,
+          minHandDetectionConfidence: 0.5,
+          minHandPresenceConfidence: 0.5,
+          minTrackingConfidence: 0.5,
+        });
+      }
+
+      if (this.disposed) {
+        created.close();
+        throw new Error('HandTracker disposed');
+      }
+      if (this.landmarker && this.landmarker !== created) {
+        created.close();
+        return this.landmarker;
+      }
+
+      this.landmarker = created;
+      return created;
+    })().finally(() => {
+      if (this.landmarkerPromise === loadPromise) {
+        this.landmarkerPromise = null;
+      }
+    });
+
+    this.landmarkerPromise = loadPromise;
+    return loadPromise;
+  }
+
   private async initialize(session: number): Promise<void> {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       this.setStatus('unavailable', 'Webcam API not available in this browser.');
@@ -214,7 +282,7 @@ export class HandTracker {
       return;
     }
 
-    // Abort cleanly if stop()/dispose() happened while waiting for permission
+    // Abort cleanly if stop()/dispose()/restart happened while waiting for permission
     if (session !== this.sessionId || this.disposed) {
       this.releaseStream(acquiredStream);
       return;
@@ -242,55 +310,16 @@ export class HandTracker {
 
     this.setStatus('loading_model');
     try {
-      if (!this.landmarker) {
-        const vision = await FilesetResolver.forVisionTasks(WASM_CDN);
-        if (session !== this.sessionId || this.disposed) {
-          this.releaseStream(acquiredStream);
-          return;
-        }
-        let created: HandLandmarker;
-        try {
-          created = await HandLandmarker.createFromOptions(vision, {
-            baseOptions: {
-              modelAssetPath: MODEL_URL,
-              delegate: 'GPU',
-            },
-            runningMode: 'VIDEO',
-            numHands: 1,
-            minHandDetectionConfidence: 0.55,
-            minHandPresenceConfidence: 0.55,
-            minTrackingConfidence: 0.5,
-          });
-        } catch {
-          // Graceful fallback to CPU delegate for laptops/VMs without WebGL delegate support
-          created = await HandLandmarker.createFromOptions(vision, {
-            baseOptions: {
-              modelAssetPath: MODEL_URL,
-              delegate: 'CPU',
-            },
-            runningMode: 'VIDEO',
-            numHands: 1,
-            minHandDetectionConfidence: 0.5,
-            minHandPresenceConfidence: 0.5,
-            minTrackingConfidence: 0.5,
-          });
-        }
-
-        if (this.disposed) {
-          created.close();
-          this.releaseStream(acquiredStream);
-          return;
-        }
-        this.landmarker = created;
-      }
+      await this.ensureLandmarker();
     } catch {
       this.releaseStream(acquiredStream);
+      if (session !== this.sessionId || this.disposed) {
+        return;
+      }
       this.clearOverlay();
       this.resetGestureState();
       this.emitNoHand();
-      if (session === this.sessionId && !this.disposed) {
-        this.setStatus('error', 'Hand model could not load. Mouse controls are active.');
-      }
+      this.setStatus('error', 'Hand model could not load. Mouse controls are active.');
       return;
     }
 
@@ -321,6 +350,7 @@ export class HandTracker {
 
   public dispose(): void {
     this.disposed = true;
+    this.landmarkerPromise = null;
     this.stop();
     if (this.landmarker) {
       this.landmarker.close();

@@ -39,6 +39,8 @@ interface StartMenuProps {
   onStart: () => void;
   onSelectLevel: (levelId: number) => void;
   onOpenLevelSelect: () => void;
+  onOpenCharacterSelect?: (levelId: number) => void;
+  onCustomizeLevel?: (levelId: number) => void;
   onBackToMenu: () => void;
   onToggleFullscreen: () => void;
 }
@@ -50,6 +52,8 @@ export function StartMenu({
   onStart,
   onSelectLevel,
   onOpenLevelSelect,
+  onOpenCharacterSelect,
+  onCustomizeLevel,
   onBackToMenu,
   onToggleFullscreen,
 }: StartMenuProps) {
@@ -151,7 +155,7 @@ export function StartMenu({
       </div>
 
       {mode === 'menu' ? (
-        <div className="relative z-10 flex flex-1 flex-col items-center justify-center text-center gap-6 sm:gap-8 py-4">
+        <div className="pointer-events-auto relative z-10 flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto text-center gap-4 sm:gap-8 py-2 sm:py-4">
           {/* Crafted hero emblem + perched character flock */}
           <div className="flex flex-col items-center">
             <div className="mb-1 sm:mb-2 flex items-end justify-center gap-1 sm:gap-2 drop-shadow-[0_10px_18px_rgba(15,23,42,0.45)]">
@@ -165,19 +169,31 @@ export function StartMenu({
                   } as React.CSSProperties
                 }
               >
-                <BirdPortrait type="zephyr" className="h-11 w-11 sm:h-14 sm:w-14" />
+                <BirdPortrait type="blues" className="h-10 w-10 sm:h-13 sm:w-13" />
+              </div>
+              <div
+                className="animate-flock-bob -mb-0.5"
+                style={
+                  {
+                    '--tilt': '-6deg',
+                    '--bob-dur': '2.65s',
+                    '--bob-delay': '0.1s',
+                  } as React.CSSProperties
+                }
+              >
+                <BirdPortrait type="chuck" className="h-11 w-11 sm:h-14 sm:w-14" />
               </div>
               <div
                 className="animate-flock-bob"
                 style={
                   {
-                    '--tilt': '-3deg',
+                    '--tilt': '-2deg',
                     '--bob-dur': '2.5s',
                     '--bob-delay': '0s',
                   } as React.CSSProperties
                 }
               >
-                <BirdPortrait type="ruby" className="h-14 w-14 sm:h-20 sm:w-20" />
+                <BirdPortrait type="red" className="h-14 w-14 sm:h-20 sm:w-20" />
               </div>
               <div
                 className="animate-flock-bob -mb-0.5"
@@ -189,7 +205,7 @@ export function StartMenu({
                   } as React.CSSProperties
                 }
               >
-                <BirdPortrait type="boomer" className="h-12 w-12 sm:h-16 sm:w-16" />
+                <BirdPortrait type="bomb" className="h-12 w-12 sm:h-16 sm:w-16" />
               </div>
               <div
                 className="animate-flock-bob -mb-1.5"
@@ -201,7 +217,7 @@ export function StartMenu({
                   } as React.CSSProperties
                 }
               >
-                <BirdPortrait type="boulder" className="h-12 w-12 sm:h-16 sm:w-16" />
+                <BirdPortrait type="stella" className="h-10 w-10 sm:h-13 sm:w-13" />
               </div>
             </div>
 
@@ -249,6 +265,20 @@ export function StartMenu({
               <Grid2x2 className="h-5 w-5 text-sky-300" />
               <span>Levels</span>
             </button>
+
+            {onOpenCharacterSelect && (
+              <button
+                type="button"
+                onClick={() => onOpenCharacterSelect(hasProgress ? continueLevelId : 1)}
+                className="font-display flex min-h-[56px] items-center justify-center gap-2 rounded-2xl bg-slate-950/82 px-7 py-3.5 text-base sm:text-lg font-semibold text-white shadow-xl border border-white/20 hover:bg-slate-900 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <span className="flex items-center -space-x-2" aria-hidden="true">
+                  <BirdPortrait type="red" className="h-6 w-6" />
+                  <BirdPortrait type="bomb" className="h-6 w-6" />
+                </span>
+                <span>Flock</span>
+              </button>
+            )}
           </div>
         </div>
       ) : (
@@ -306,7 +336,9 @@ export function StartMenu({
                       key={lvl.id}
                       type="button"
                       disabled={!unlocked}
-                      onClick={() => onSelectLevel(lvl.id)}
+                      onClick={() =>
+                        onCustomizeLevel ? onCustomizeLevel(lvl.id) : onSelectLevel(lvl.id)
+                      }
                       className={`group flex flex-col overflow-hidden rounded-2xl text-left border transition-all ${
                         unlocked
                           ? 'bg-slate-900/92 border-white/15 text-white hover:border-amber-300/60 hover:-translate-y-0.5 hover:shadow-[0_10px_24px_rgba(15,23,42,0.55)] cursor-pointer'

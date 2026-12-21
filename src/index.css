@@ -11,11 +11,19 @@
   #root {
     width: 100%;
     height: 100%;
+    height: 100dvh;
     margin: 0;
     padding: 0;
     overflow: hidden;
     font-family: var(--font-sans);
     background-color: #7cc4fa;
+  }
+
+  button:focus-visible,
+  [role="tab"]:focus-visible,
+  a:focus-visible {
+    outline: 3px solid #fde047;
+    outline-offset: 2px;
   }
 }
 
@@ -193,17 +201,162 @@
   animation: spotlightGlow 3.2s ease-in-out infinite;
 }
 
+@keyframes showcaseRed {
+  0%, 100% { transform: translateY(0) scale(1, 1); }
+  20% { transform: translateY(4px) scale(1.08, 0.92); }
+  50% { transform: translateY(-14px) scale(0.95, 1.06); }
+  78% { transform: translateY(2px) scale(1.05, 0.95); }
+}
+
+.animate-showcase-red {
+  animation: showcaseRed 1.85s ease-in-out infinite;
+}
+
+@keyframes showcaseChuck {
+  0%, 100% { transform: translateX(0) rotate(0deg); }
+  25% { transform: translateX(-8px) rotate(-6deg); }
+  45% { transform: translateX(18px) rotate(6deg) scaleX(1.1); }
+  70% { transform: translateX(2px) rotate(0deg); }
+}
+
+.animate-showcase-chuck {
+  animation: showcaseChuck 1.55s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+@keyframes showcaseBomb {
+  0%, 100% { transform: scale(1) rotate(0deg); }
+  35% { transform: scale(1.08) rotate(-2deg); }
+  50% { transform: scale(1.15) rotate(2deg); }
+  62% { transform: scale(1.03) rotate(-1deg); }
+}
+
+.animate-showcase-bomb {
+  animation: showcaseBomb 1.45s ease-in-out infinite;
+}
+
+@keyframes showcaseBlues {
+  0%, 100% { transform: translateY(0) scale(1); }
+  30% { transform: translateY(-12px) scale(1.08); }
+  60% { transform: translateY(-6px) rotate(5deg) scale(1.04); }
+}
+
+.animate-showcase-blues {
+  animation: showcaseBlues 1.4s ease-in-out infinite;
+}
+
+@keyframes showcaseMatilda {
+  0%, 100% { transform: translateY(0); }
+  40% { transform: translateY(-15px) rotate(-4deg); }
+  65% { transform: translateY(-8px) rotate(3deg); }
+}
+
+.animate-showcase-matilda {
+  animation: showcaseMatilda 2.0s ease-in-out infinite;
+}
+
+@keyframes showcaseTerence {
+  0%, 100% { transform: translateY(0) scale(1, 1); }
+  30% { transform: translateY(-12px) scale(0.96, 1.04); }
+  55% { transform: translateY(6px) scale(1.13, 0.87); }
+  72% { transform: translateY(0) scale(0.98, 1.02); }
+}
+
+.animate-showcase-terence {
+  animation: showcaseTerence 2.2s cubic-bezier(0.32, 0, 0.67, 0) infinite;
+}
+
+@keyframes showcaseHal {
+  0%, 100% { transform: translateX(0) rotate(0deg); }
+  45% { transform: translateX(12px) rotate(18deg); }
+  75% { transform: translateX(-10px) rotate(-12deg); }
+}
+
+.animate-showcase-hal {
+  animation: showcaseHal 1.9s ease-in-out infinite;
+}
+
+@keyframes showcaseBubbles {
+  0%, 100% { transform: scale(1); }
+  45% { transform: scale(1.24); }
+  70% { transform: scale(1.12); }
+}
+
+.animate-showcase-bubbles {
+  animation: showcaseBubbles 1.8s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+@keyframes showcaseStella {
+  0%, 100% { transform: translateY(0) rotate(-3deg); }
+  50% { transform: translateY(-14px) rotate(4deg); }
+}
+
+.animate-showcase-stella {
+  animation: showcaseStella 1.9s ease-in-out infinite;
+}
+
+@keyframes showcaseSilver {
+  0%, 100% { transform: translateY(0) rotate(0deg); }
+  35% { transform: translateY(-14px) rotate(-14deg); }
+  65% { transform: translateY(6px) rotate(16deg); }
+}
+
+.animate-showcase-silver {
+  animation: showcaseSilver 1.7s ease-in-out infinite;
+}
+
+@keyframes starBurst {
+  0% {
+    opacity: 0.9;
+    transform: scale(0.35);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.9);
+  }
+}
+
+.animate-star-burst {
+  animation: starBurst 0.65s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes statRise {
+  0% {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-stat-rise {
+  animation: statRise 0.38s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-flock-bob,
   .animate-spotlight-glow,
   .animate-slowmo-edge,
   .animate-confetti,
   .animate-star-pop,
+  .animate-star-burst,
+  .animate-stat-rise,
   .animate-modal-in,
   .animate-fail-shake,
   .animate-backdrop-in,
   .animate-float-score,
-  .animate-hint-toast {
+  .animate-hint-toast,
+  .animate-showcase-red,
+  .animate-showcase-chuck,
+  .animate-showcase-bomb,
+  .animate-showcase-blues,
+  .animate-showcase-matilda,
+  .animate-showcase-terence,
+  .animate-showcase-hal,
+  .animate-showcase-bubbles,
+  .animate-showcase-stella,
+  .animate-showcase-silver {
     animation: none !important;
   }
 }

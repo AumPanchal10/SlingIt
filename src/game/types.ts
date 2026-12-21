@@ -10,11 +10,23 @@ export type GamePhase =
 
 export type ThemeId = 'meadow' | 'canyon' | 'alpine';
 
-export type BirdType = 'ruby' | 'zephyr' | 'boomer' | 'boulder';
+export type BirdType =
+  | 'red'
+  | 'chuck'
+  | 'bomb'
+  | 'blues'
+  | 'matilda'
+  | 'terence'
+  | 'hal'
+  | 'bubbles'
+  | 'stella'
+  | 'silver';
 
 export type PigType = 'scout' | 'guard' | 'king';
 
 export type BlockMaterial = 'wood' | 'glass' | 'stone' | 'tnt';
+
+export type BlockShape = 'rect' | 'triangle' | 'wedge_l' | 'wedge_r';
 
 export type GestureKind = 'none' | 'point' | 'pinch' | 'pull' | 'open_palm';
 
@@ -36,6 +48,17 @@ export interface BlockDef {
   h: number;
   material: BlockMaterial;
   angle?: number;
+  shape?: BlockShape;
+}
+
+export interface PlatformDef {
+  /** Center X in 2D world pixels */
+  x: number;
+  /** Top surface Y in 2D world pixels */
+  topY: number;
+  w: number;
+  h: number;
+  kind: 'island' | 'terrace';
 }
 
 export interface PigDef {
@@ -50,6 +73,7 @@ export interface LevelDef {
   subtitle: string;
   theme: ThemeId;
   birds: BirdType[];
+  platforms?: PlatformDef[];
   blocks: BlockDef[];
   pigs: PigDef[];
   starThresholds: [number, number, number];
@@ -74,52 +98,180 @@ export interface FloatingPopup {
   scale?: number;
 }
 
+export interface BirdStats {
+  power: number;
+  speed: number;
+  blast: number;
+  weight: number;
+}
+
 export interface BirdMeta {
   type: BirdType;
   name: string;
+  role: string;
   color: string;
   accent: string;
   abilityLabel: string;
+  abilityDescription: string;
+  bestAgainst: string;
+  stats: BirdStats;
   density: number;
   radius: number;
 }
 
+export const BIRD_TYPES: BirdType[] = [
+  'red',
+  'chuck',
+  'bomb',
+  'blues',
+  'matilda',
+  'terence',
+  'hal',
+  'bubbles',
+  'stella',
+  'silver',
+];
+
 export const BIRD_META: Record<BirdType, BirdMeta> = {
-  ruby: {
-    type: 'ruby',
-    name: 'Ruby',
+  red: {
+    type: 'red',
+    name: 'Red',
+    role: 'Flock Leader',
     color: '#ef4444',
     accent: '#fca5a5',
     abilityLabel: 'Balanced shot',
+    abilityDescription:
+      'The short-tempered, leadership-driven red bird who anchors the flock with a steady arc and strong impact.',
+    bestAgainst: 'Wood & Balanced Forts',
+    stats: { power: 3, speed: 3, blast: 1, weight: 3 },
     density: 0.0046,
     radius: 22,
   },
-  zephyr: {
-    type: 'zephyr',
-    name: 'Zephyr',
-    color: '#0ea5e9',
-    accent: '#7dd3fc',
-    abilityLabel: 'Dash boost',
+  chuck: {
+    type: 'chuck',
+    name: 'Chuck',
+    role: 'Speedster',
+    color: '#facc15',
+    accent: '#fef08a',
+    abilityLabel: 'Superspeed dash',
+    abilityDescription:
+      'A hyperactive, fast-talking yellow bird who rockets forward mid-air along a flatter path to slice timber.',
+    bestAgainst: 'Wood & Distant Towers',
+    stats: { power: 3, speed: 5, blast: 1, weight: 2 },
     density: 0.0038,
-    radius: 19,
+    radius: 20,
   },
-  boomer: {
-    type: 'boomer',
-    name: 'Boomer',
+  bomb: {
+    type: 'bomb',
+    name: 'Bomb',
+    role: 'Demolitionist',
     color: '#334155',
-    accent: '#f59e0b',
+    accent: '#fb923c',
     abilityLabel: 'Shockwave blast',
+    abilityDescription:
+      'A chill black bird with explosive blast powers that detonate nearby structures and trigger TNT chains.',
+    bestAgainst: 'Stone Clusters & TNT',
+    stats: { power: 4, speed: 2, blast: 5, weight: 4 },
     density: 0.0056,
     radius: 25,
   },
-  boulder: {
-    type: 'boulder',
-    name: 'Boulder',
-    color: '#d97706',
+  blues: {
+    type: 'blues',
+    name: 'The Blues',
+    role: 'Ice Triplets',
+    color: '#0ea5e9',
+    accent: '#bae6fd',
+    abilityLabel: 'Triple split',
+    abilityDescription:
+      'Jay, Jake, and Jim split into three small blue triplets mid-air to tear clean through ice and glass.',
+    bestAgainst: 'Glass & Ice Vaults',
+    stats: { power: 2, speed: 4, blast: 2, weight: 1 },
+    density: 0.0036,
+    radius: 16,
+  },
+  matilda: {
+    type: 'matilda',
+    name: 'Matilda',
+    role: 'Sky Bomber',
+    color: '#f8fafc',
     accent: '#fde68a',
+    abilityLabel: 'Egg drop',
+    abilityDescription:
+      'A nurturing white hen who vaults upward mid-flight while dropping an explosive egg bomb directly below.',
+    bestAgainst: 'Roofs & Guarded Pits',
+    stats: { power: 4, speed: 3, blast: 4, weight: 3 },
+    density: 0.0044,
+    radius: 23,
+  },
+  terence: {
+    type: 'terence',
+    name: 'Terence',
+    role: 'Heavy Powerhouse',
+    color: '#991b1b',
+    accent: '#fca5a5',
     abilityLabel: 'Heavy slam',
-    density: 0.0092,
-    radius: 28,
+    abilityDescription:
+      'A massive, silent powerhouse bird whose crushing slam triggers a shockwave dust ring and flattens stone.',
+    bestAgainst: 'Thick Stone & Keeps',
+    stats: { power: 5, speed: 1, blast: 3, weight: 5 },
+    density: 0.0098,
+    radius: 31,
+  },
+  hal: {
+    type: 'hal',
+    name: 'Hal',
+    role: 'Boomerang',
+    color: '#16a34a',
+    accent: '#86efac',
+    abilityLabel: 'Boomerang spin',
+    abilityDescription:
+      'A clever green bird with a curved beak who spins backward mid-air to strike behind towering shields.',
+    bestAgainst: 'Rear Weak Points',
+    stats: { power: 3, speed: 4, blast: 2, weight: 3 },
+    density: 0.0043,
+    radius: 21,
+  },
+  bubbles: {
+    type: 'bubbles',
+    name: 'Bubbles',
+    role: 'Expander',
+    color: '#f97316',
+    accent: '#fed7aa',
+    abilityLabel: 'Mega inflate',
+    abilityDescription:
+      'A small orange bird that puffs up to giant size mid-air, knocking cramped towers and debris apart.',
+    bestAgainst: 'Tight Timber Frames',
+    stats: { power: 4, speed: 3, blast: 4, weight: 4 },
+    density: 0.004,
+    radius: 17,
+  },
+  stella: {
+    type: 'stella',
+    name: 'Stella',
+    role: 'Bubble Striker',
+    color: '#ec4899',
+    accent: '#fbcfe8',
+    abilityLabel: 'Bubble lift',
+    abilityDescription:
+      'An optimistic pink bird whose shimmering pink bubbles float blocks and pigs upward before dropping them.',
+    bestAgainst: 'Stacked Columns',
+    stats: { power: 3, speed: 4, blast: 3, weight: 2 },
+    density: 0.004,
+    radius: 19,
+  },
+  silver: {
+    type: 'silver',
+    name: 'Silver',
+    role: 'Loop Tactician',
+    color: '#94a3b8',
+    accent: '#e2e8f0',
+    abilityLabel: 'Loop dive',
+    abilityDescription:
+      'A quick-witted silver bird who pulls a sharp swooping loop and dives straight down with crushing force.',
+    bestAgainst: 'High Spires & Stone',
+    stats: { power: 4, speed: 5, blast: 2, weight: 3 },
+    density: 0.0052,
+    radius: 20,
   },
 };
 
@@ -135,6 +287,8 @@ export const PIG_STATS: Record<PigType, PigStats> = {
   guard: { radius: 23, hp: 38, score: 4500, density: 0.003 },
   king: { radius: 30, hp: 64, score: 8000, density: 0.0038 },
 };
+
+export type PredictedTarget = 'none' | 'ground' | 'wood' | 'glass' | 'stone' | 'tnt' | 'pig';
 
 export interface GameHudSnapshot {
   phase: GamePhase;
@@ -162,6 +316,13 @@ export interface GameHudSnapshot {
   popups: FloatingPopup[];
   muted: boolean;
   progressHint: string;
+  blocksTotal?: number;
+  blocksDestroyed?: number;
+  birdsUsed?: number;
+  birdsTotal?: number;
+  abilitiesUsed?: number;
+  predictedTarget?: PredictedTarget;
+  shotFeedback?: string;
 }
 
 export interface LevelProgress {
@@ -182,7 +343,7 @@ export const WORLD_2D = {
   /** Gravity scale matching Matter.js default (y=1, scale=0.001) */
   GRAVITY_SCALE: 0.001,
   /** Max launch velocity in px per fixed step */
-  LAUNCH_SPEED_SCALE: 0.162, // 118 * 0.162 = 19.1 px/step
-  AIR_DRAG: 0.002,
+  LAUNCH_SPEED_SCALE: 0.186,
+  AIR_DRAG: 0.0014,
   TRAJECTORY_DOTS: 26,
 };

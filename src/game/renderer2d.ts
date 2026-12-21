@@ -1,4 +1,13 @@
-import { BIRD_META, PIG_STATS, WORLD_2D, type BirdType, type BlockMaterial, type PigType, type ThemeId } from './types';
+import {
+  BIRD_META,
+  PIG_STATS,
+  WORLD_2D,
+  type BirdType,
+  type BlockMaterial,
+  type BlockShape,
+  type PigType,
+  type ThemeId,
+} from './types';
 
 interface ThemePalette {
   skyTop: string;
@@ -468,6 +477,138 @@ export function drawSlingshotFront(
   ctx.restore();
 }
 
+export function drawTerrainPlatform2D(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  kind: 'island' | 'terrace',
+  theme: ThemeId,
+): void {
+  const pal = THEME_PALETTES[theme];
+  const hw = w / 2;
+  const hh = h / 2;
+
+  ctx.save();
+  if (kind === 'island') {
+    const grad = ctx.createLinearGradient(0, -hh, 0, hh + 18);
+    grad.addColorStop(0, pal.dirtTop);
+    grad.addColorStop(1, pal.dirtDeep);
+    ctx.fillStyle = grad;
+    ctx.strokeStyle = '#3b210e';
+    ctx.lineWidth = 3.2;
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-hw + 2, -hh + 4);
+    ctx.lineTo(hw - 2, -hh + 4);
+    ctx.lineTo(hw - 12, hh - 4);
+    ctx.lineTo(hw * 0.35, hh + 8);
+    ctx.lineTo(0, hh + 20);
+    ctx.lineTo(-hw * 0.35, hh + 8);
+    ctx.lineTo(-hw + 12, hh - 4);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Layered soil strata lines & pebbles
+    ctx.strokeStyle = 'rgba(0,0,0,0.18)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(-hw + 14, -hh + h * 0.42);
+    ctx.lineTo(hw - 14, -hh + h * 0.38);
+    ctx.moveTo(-hw + 22, -hh + h * 0.72);
+    ctx.lineTo(hw - 22, -hh + h * 0.68);
+    ctx.stroke();
+
+    ctx.fillStyle = 'rgba(0,0,0,0.16)';
+    ctx.beginPath();
+    ctx.ellipse(-hw * 0.32, 0, 10, 5, 0.2, 0, Math.PI * 2);
+    ctx.ellipse(hw * 0.28, 6, 8, 4.5, -0.15, 0, Math.PI * 2);
+    ctx.fill();
+  } else {
+    const grad = ctx.createLinearGradient(0, -hh, 0, hh);
+    grad.addColorStop(0, pal.dirtTop);
+    grad.addColorStop(1, pal.dirtDeep);
+    ctx.fillStyle = grad;
+    ctx.strokeStyle = '#3b210e';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.roundRect(-hw, -hh, w, h, 4);
+    ctx.fill();
+    ctx.stroke();
+
+    // Stepped earth brick seams
+    ctx.strokeStyle = 'rgba(0,0,0,0.16)';
+    ctx.lineWidth = 2;
+    const rows = Math.max(1, Math.floor(h / 26));
+    for (let r = 1; r < rows; r++) {
+      const ry = -hh + (r * h) / rows;
+      ctx.beginPath();
+      ctx.moveTo(-hw + 4, ry);
+      ctx.lineTo(hw - 4, ry);
+      ctx.stroke();
+    }
+    const cols = Math.max(2, Math.floor(w / 54));
+    for (let c = 1; c < cols; c++) {
+      const cx = -hw + (c * w) / cols;
+      ctx.beginPath();
+      ctx.moveTo(cx, -hh + 10);
+      ctx.lineTo(cx, hh - 4);
+      ctx.stroke();
+    }
+  }
+
+  // Overhanging lush turf cap
+  ctx.fillStyle = pal.grassEdge;
+  ctx.beginPath();
+  ctx.roundRect(-hw - 4, -hh - 2, w + 8, 13, 5);
+  ctx.fill();
+  ctx.fillStyle = pal.grassTop;
+  ctx.beginPath();
+  ctx.roundRect(-hw - 4, -hh - 5, w + 8, 9, 4);
+  ctx.fill();
+
+  // Crisp grass blades along the top lip
+  ctx.fillStyle = pal.grassTop;
+  for (let gx = -hw + 8; gx <= hw - 12; gx += 22) {
+    ctx.beginPath();
+    ctx.moveTo(gx, -hh - 2);
+    ctx.lineTo(gx + 4, -hh - 10);
+    ctx.lineTo(gx + 8, -hh - 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function traceBlockPath(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  shape: BlockShape,
+  radius = 3,
+): void {
+  const hw = w / 2;
+  const hh = h / 2;
+  ctx.beginPath();
+  if (shape === 'triangle') {
+    ctx.moveTo(-hw, hh);
+    ctx.lineTo(0, -hh);
+    ctx.lineTo(hw, hh);
+    ctx.closePath();
+  } else if (shape === 'wedge_l') {
+    ctx.moveTo(-hw, hh);
+    ctx.lineTo(-hw, -hh);
+    ctx.lineTo(hw, hh);
+    ctx.closePath();
+  } else if (shape === 'wedge_r') {
+    ctx.moveTo(-hw, hh);
+    ctx.lineTo(hw, -hh);
+    ctx.lineTo(hw, hh);
+    ctx.closePath();
+  } else {
+    ctx.roundRect(-hw, -hh, w, h, radius);
+  }
+}
+
 export function drawBlock2D(
   ctx: CanvasRenderingContext2D,
   w: number,
@@ -476,11 +617,19 @@ export function drawBlock2D(
   damageStage: 0 | 1 | 2,
   flash = 0,
   time = 0,
+  shape: BlockShape = 'rect',
 ): void {
   const hw = w / 2;
   const hh = h / 2;
 
   ctx.save();
+  if (shape !== 'rect') {
+    // Clip internal detail/cracks cleanly inside triangle & wedge silhouettes
+    traceBlockPath(ctx, w, h, shape);
+    ctx.save();
+    ctx.clip();
+  }
+
   if (material === 'glass') {
     const grad = ctx.createLinearGradient(-hw, -hh, hw, hh);
     grad.addColorStop(0, damageStage === 2 ? 'rgba(240,249,255,0.92)' : 'rgba(224,247,255,0.88)');
@@ -489,10 +638,9 @@ export function drawBlock2D(
     ctx.fillStyle = grad;
     ctx.strokeStyle = damageStage === 2 ? '#e0f2fe' : '#0284c7';
     ctx.lineWidth = 2.5;
-    ctx.beginPath();
-    ctx.roundRect(-hw, -hh, w, h, 3);
+    traceBlockPath(ctx, w, h, shape, 3);
     ctx.fill();
-    ctx.stroke();
+    if (shape === 'rect') ctx.stroke();
 
     // Specular shine stripe
     ctx.fillStyle = 'rgba(255,255,255,0.52)';
@@ -504,20 +652,35 @@ export function drawBlock2D(
     ctx.fill();
   } else if (material === 'stone') {
     const grad = ctx.createLinearGradient(-hw, -hh, hw, hh);
-    grad.addColorStop(0, damageStage === 2 ? '#94a3b8' : '#b0bcc7');
-    grad.addColorStop(1, damageStage === 2 ? '#475569' : '#778594');
+    grad.addColorStop(0, damageStage === 2 ? '#94a3b8' : '#b8c4cf');
+    grad.addColorStop(1, damageStage === 2 ? '#475569' : '#738190');
     ctx.fillStyle = grad;
     ctx.strokeStyle = '#334155';
     ctx.lineWidth = 2.8;
-    ctx.beginPath();
-    ctx.roundRect(-hw, -hh, w, h, 4);
+    traceBlockPath(ctx, w, h, shape, 4);
     ctx.fill();
-    ctx.stroke();
+    if (shape === 'rect') ctx.stroke();
 
-    // Subtle ashlar bevel
-    ctx.strokeStyle = 'rgba(255,255,255,0.28)';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(-hw + 4, -hh + 4, Math.max(2, w - 8), Math.max(2, h - 8));
+    if (shape === 'rect') {
+      ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(-hw + 4, -hh + 4, Math.max(2, w - 8), Math.max(2, h - 8));
+    } else {
+      ctx.strokeStyle = 'rgba(255,255,255,0.32)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      if (shape === 'wedge_l') {
+        ctx.moveTo(-hw + 4, -hh + 10);
+        ctx.lineTo(hw - 10, hh - 4);
+      } else if (shape === 'wedge_r') {
+        ctx.moveTo(hw - 4, -hh + 10);
+        ctx.lineTo(-hw + 10, hh - 4);
+      } else {
+        ctx.moveTo(0, -hh + 8);
+        ctx.lineTo(-hw + 10, hh - 4);
+      }
+      ctx.stroke();
+    }
   } else if (material === 'tnt') {
     const pulse = damageStage >= 1 ? 0.5 + 0.5 * Math.sin(time * 22) : 0;
     if (damageStage >= 1) {
@@ -535,7 +698,6 @@ export function drawBlock2D(
     ctx.fill();
     ctx.stroke();
 
-    // Cream center hazard band
     ctx.fillStyle = '#fef3c7';
     ctx.fillRect(-hw + 3, -10, w - 6, 20);
     ctx.fillStyle = '#111827';
@@ -544,7 +706,6 @@ export function drawBlock2D(
     ctx.textBaseline = 'middle';
     ctx.fillText('TNT', 0, 1);
 
-    // Corner rivets
     ctx.fillStyle = '#fbbf24';
     ctx.beginPath();
     ctx.arc(-hw + 6, -hh + 6, 2.2, 0, Math.PI * 2);
@@ -556,7 +717,6 @@ export function drawBlock2D(
     ctx.arc(hw - 6, hh - 6, 2.2, 0, Math.PI * 2);
     ctx.fill();
   } else {
-    // Warm cedar wood plank
     const grad = ctx.createLinearGradient(-hw, -hh, hw, hh);
     grad.addColorStop(0, damageStage === 2 ? '#c88340' : '#dfa05c');
     grad.addColorStop(0.5, damageStage === 2 ? '#b06a2c' : '#c9843e');
@@ -564,12 +724,10 @@ export function drawBlock2D(
     ctx.fillStyle = grad;
     ctx.strokeStyle = '#5c3412';
     ctx.lineWidth = 2.6;
-    ctx.beginPath();
-    ctx.roundRect(-hw, -hh, w, h, 3);
+    traceBlockPath(ctx, w, h, shape, 3);
     ctx.fill();
-    ctx.stroke();
+    if (shape === 'rect') ctx.stroke();
 
-    // Inner highlight grain line
     ctx.strokeStyle = 'rgba(255, 228, 181, 0.34)';
     ctx.lineWidth = 2;
     ctx.beginPath();
@@ -582,63 +740,124 @@ export function drawBlock2D(
     }
     ctx.stroke();
 
-    // Corner nail dots
-    ctx.fillStyle = '#4a2b12';
-    ctx.beginPath();
-    ctx.arc(-hw + 5, -hh + 5, 1.8, 0, Math.PI * 2);
-    ctx.moveTo(hw - 3.2, -hh + 5);
-    ctx.arc(hw - 5, -hh + 5, 1.8, 0, Math.PI * 2);
-    ctx.moveTo(-hw + 6.8, hh - 5);
-    ctx.arc(-hw + 5, hh - 5, 1.8, 0, Math.PI * 2);
-    ctx.moveTo(hw - 3.2, hh - 5);
-    ctx.arc(hw - 5, hh - 5, 1.8, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  // Progressive 3-stage damage cracks overlay
-  if (damageStage >= 1 && material !== 'tnt') {
-    ctx.strokeStyle =
-      material === 'glass'
-        ? 'rgba(255,255,255,0.95)'
-        : material === 'stone'
-          ? 'rgba(15,23,42,0.82)'
-          : 'rgba(42,22,8,0.82)';
-    ctx.lineWidth = damageStage === 2 ? 2.6 : 2.0;
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    ctx.moveTo(-hw * 0.4, -hh * 0.8);
-    ctx.lineTo(0, -hh * 0.1);
-    ctx.lineTo(hw * 0.35, hh * 0.55);
-    ctx.moveTo(0, -hh * 0.1);
-    ctx.lineTo(-hw * 0.45, hh * 0.45);
-    if (damageStage === 2) {
-      ctx.moveTo(hw * 0.55, -hh * 0.65);
-      ctx.lineTo(hw * 0.1, hh * 0.05);
-      ctx.lineTo(hw * 0.65, hh * 0.25);
-      ctx.moveTo(-hw * 0.72, -hh * 0.18);
-      ctx.lineTo(-hw * 0.15, hh * 0.08);
-      ctx.lineTo(-hw * 0.22, hh * 0.78);
-    }
-    ctx.stroke();
-
-    if (damageStage === 2 && material !== 'glass') {
-      ctx.fillStyle = 'rgba(15,23,42,0.14)';
+    if (shape === 'rect') {
+      ctx.fillStyle = '#4a2b12';
       ctx.beginPath();
-      ctx.moveTo(-hw, hh);
-      ctx.lineTo(-hw + Math.min(12, w * 0.45), hh);
-      ctx.lineTo(-hw, hh - Math.min(12, h * 0.45));
-      ctx.closePath();
+      ctx.arc(-hw + 5, -hh + 5, 1.8, 0, Math.PI * 2);
+      ctx.moveTo(hw - 3.2, -hh + 5);
+      ctx.arc(hw - 5, -hh + 5, 1.8, 0, Math.PI * 2);
+      ctx.moveTo(-hw + 6.8, hh - 5);
+      ctx.arc(-hw + 5, hh - 5, 1.8, 0, Math.PI * 2);
+      ctx.moveTo(hw - 3.2, hh - 5);
+      ctx.arc(hw - 5, hh - 5, 1.8, 0, Math.PI * 2);
       ctx.fill();
     }
   }
 
-  // Brief impact white flash
+  // Distinctive material-specific 3-stage damage visuals
+  if (damageStage >= 1 && material === 'tnt') {
+    const sparkR = 4.5 + Math.sin(time * 32) * 2;
+    ctx.strokeStyle = '#78350f';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(0, -hh);
+    ctx.quadraticCurveTo(5, -hh - 9, 10, -hh - 12);
+    ctx.stroke();
+    ctx.fillStyle = damageStage === 2 ? '#ef4444' : '#fb923c';
+    ctx.beginPath();
+    ctx.arc(10, -hh - 12, sparkR, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#fef08a';
+    ctx.beginPath();
+    ctx.arc(10, -hh - 12, sparkR * 0.45, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (damageStage >= 1 && material === 'glass') {
+    ctx.strokeStyle = 'rgba(255,255,255,0.96)';
+    ctx.lineWidth = damageStage === 2 ? 2.2 : 1.6;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-hw * 0.55, -hh * 0.65);
+    ctx.lineTo(0, 0);
+    ctx.lineTo(hw * 0.6, hh * 0.5);
+    ctx.moveTo(hw * 0.45, -hh * 0.55);
+    ctx.lineTo(0, 0);
+    ctx.lineTo(-hw * 0.5, hh * 0.62);
+    if (damageStage === 2) {
+      ctx.moveTo(-hw * 0.88, -hh * 0.15);
+      ctx.lineTo(hw * 0.15, -hh * 0.12);
+      ctx.lineTo(hw * 0.86, -hh * 0.25);
+      ctx.moveTo(-hw * 0.18, hh * 0.88);
+      ctx.lineTo(hw * 0.22, hh * 0.22);
+      ctx.lineTo(hw * 0.72, hh * 0.82);
+    }
+    ctx.stroke();
+  } else if (damageStage >= 1 && material === 'stone') {
+    ctx.strokeStyle = 'rgba(15,23,42,0.88)';
+    ctx.lineWidth = damageStage === 2 ? 2.8 : 2.1;
+    ctx.lineCap = 'square';
+    ctx.beginPath();
+    ctx.moveTo(-hw * 0.3, -hh * 0.25);
+    ctx.lineTo(-hw * 0.04, hh * 0.08);
+    ctx.lineTo(hw * 0.24, hh * 0.32);
+    ctx.lineTo(hw * 0.42, hh * 0.78);
+    ctx.moveTo(-hw * 0.04, hh * 0.08);
+    ctx.lineTo(-hw * 0.46, hh * 0.5);
+    if (damageStage === 2) {
+      ctx.moveTo(hw * 0.55, -hh * 0.3);
+      ctx.lineTo(hw * 0.14, hh * 0.15);
+      ctx.lineTo(hw * 0.72, hh * 0.35);
+    }
+    ctx.stroke();
+  } else if (damageStage >= 1) {
+    ctx.strokeStyle = 'rgba(42,22,8,0.86)';
+    ctx.lineWidth = damageStage === 2 ? 2.6 : 1.9;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    if (w > h) {
+      ctx.moveTo(-hw * 0.68, -hh * 0.25);
+      ctx.lineTo(-hw * 0.1, 0);
+      ctx.lineTo(hw * 0.52, -hh * 0.15);
+      if (damageStage === 2) {
+        ctx.moveTo(-hw * 0.35, hh * 0.62);
+        ctx.lineTo(hw * 0.15, hh * 0.15);
+        ctx.lineTo(hw * 0.72, hh * 0.52);
+      }
+    } else {
+      ctx.moveTo(-hw * 0.15, -hh * 0.72);
+      ctx.lineTo(hw * 0.12, -hh * 0.12);
+      ctx.lineTo(-hw * 0.1, hh * 0.56);
+      if (damageStage === 2) {
+        ctx.moveTo(hw * 0.42, -hh * 0.45);
+        ctx.lineTo(0, hh * 0.15);
+        ctx.lineTo(hw * 0.48, hh * 0.72);
+      }
+    }
+    ctx.stroke();
+  }
+
   if (flash > 0) {
     ctx.globalAlpha = Math.min(0.65, flash * 6.5);
     ctx.fillStyle = '#ffffff';
-    ctx.beginPath();
-    ctx.roundRect(-hw, -hh, w, h, 3);
+    traceBlockPath(ctx, w, h, shape, 3);
     ctx.fill();
+    ctx.globalAlpha = 1;
+  }
+
+  if (shape !== 'rect') {
+    ctx.restore();
+    // Crisp outer border on polygon shapes
+    ctx.strokeStyle =
+      material === 'glass'
+        ? damageStage === 2
+          ? '#e0f2fe'
+          : '#0284c7'
+        : material === 'stone'
+          ? '#334155'
+          : '#5c3412';
+    ctx.lineWidth = 3;
+    ctx.lineJoin = 'round';
+    traceBlockPath(ctx, w, h, shape);
+    ctx.stroke();
   }
   ctx.restore();
 }
@@ -649,7 +868,48 @@ export interface BirdAnimOpts {
   abilityReady?: boolean;
   abilityUsed?: boolean;
   fuseUrgent?: boolean;
+  isEgg?: boolean;
+  inflated?: boolean;
 }
+
+const BIRD_BODY_COLORS: Record<BirdType, [string, string, string]> = {
+  red: ['#ff6b6b', '#dc2626', '#991b1b'],
+  chuck: ['#fef08a', '#facc15', '#ca8a04'],
+  bomb: ['#64748b', '#1e293b', '#0f172a'],
+  blues: ['#7dd3fc', '#0ea5e9', '#0369a1'],
+  matilda: ['#ffffff', '#f1f5f9', '#cbd5e1'],
+  terence: ['#dc2626', '#991b1b', '#450a0a'],
+  hal: ['#4ade80', '#16a34a', '#14532d'],
+  bubbles: ['#fdba74', '#f97316', '#c2410c'],
+  stella: ['#f9a8d4', '#ec4899', '#9d174d'],
+  silver: ['#e2e8f0', '#94a3b8', '#475569'],
+};
+
+const BIRD_TAIL_COLORS: Record<BirdType, string> = {
+  red: '#111827',
+  chuck: '#111827',
+  bomb: '#0f172a',
+  blues: '#0369a1',
+  matilda: '#1e293b',
+  terence: '#450a0a',
+  hal: '#14532d',
+  bubbles: '#7c2d12',
+  stella: '#be185d',
+  silver: '#334155',
+};
+
+const BIRD_BELLY_COLORS: Record<BirdType, string> = {
+  red: '#fdecc8',
+  chuck: '#fef9c3',
+  bomb: '#64748b',
+  blues: '#e0f2fe',
+  matilda: '#f8fafc',
+  terence: '#fecaca',
+  hal: '#dcfce7',
+  bubbles: '#ffedd5',
+  stella: '#fce7f3',
+  silver: '#f1f5f9',
+};
 
 export function drawBird2D(
   ctx: CanvasRenderingContext2D,
@@ -657,25 +917,44 @@ export function drawBird2D(
   time = 0,
   opts?: BirdAnimOpts,
 ): void {
-  const r = BIRD_META[type].radius;
   const aimPower = opts?.aimPower ?? 0;
   const flying = opts?.flying ?? false;
   const abilityReady = opts?.abilityReady ?? false;
   const abilityUsed = opts?.abilityUsed ?? false;
   const fuseUrgent = opts?.fuseUrgent ?? false;
+  const isEgg = opts?.isEgg ?? false;
+  const inflated = opts?.inflated ?? false;
+
+  // Matilda's explosive egg bomb
+  if (isEgg) {
+    ctx.save();
+    ctx.fillStyle = '#fffbeb';
+    ctx.strokeStyle = '#78350f';
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 14, 18, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(251, 191, 36, 0.35)';
+    ctx.beginPath();
+    ctx.ellipse(-4, -5, 5, 7, -0.25, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    return;
+  }
+
+  const baseR = BIRD_META[type].radius;
+  const r = inflated ? baseR * 2.15 : baseR;
 
   ctx.save();
 
-  // Subtle colored ability-ready aura ring when airborne & untapped
-  if (flying && abilityReady && type !== 'ruby') {
+  // Ability-ready aura ring when airborne & untapped
+  if (flying && abilityReady && type !== 'red') {
     const pulse = 0.5 + 0.5 * Math.sin(time * 14);
     ctx.save();
-    ctx.strokeStyle =
-      type === 'zephyr'
-        ? `rgba(56, 189, 248, ${0.42 + pulse * 0.4})`
-        : type === 'boomer'
-          ? `rgba(251, 146, 60, ${0.5 + pulse * 0.45})`
-          : `rgba(251, 191, 36, ${0.45 + pulse * 0.4})`;
+    ctx.strokeStyle = `${BIRD_META[type].accent}${Math.round((0.48 + pulse * 0.4) * 255)
+      .toString(16)
+      .padStart(2, '0')}`;
     ctx.lineWidth = 3 + pulse * 2;
     ctx.beginPath();
     ctx.arc(0, 0, r + 9 + pulse * 5, 0, Math.PI * 2);
@@ -683,65 +962,136 @@ export function drawBird2D(
     ctx.restore();
   }
 
-  // Distinct post-ability trail flare
-  if (flying && abilityUsed && type === 'zephyr') {
-    ctx.strokeStyle = 'rgba(125, 211, 252, 0.85)';
+  // Distinct post-ability visual identity per movie bird
+  if (flying && abilityUsed && type === 'chuck') {
+    const coneGrad = ctx.createLinearGradient(-r - 52, 0, r * 0.6, 0);
+    coneGrad.addColorStop(0, 'rgba(250, 204, 21, 0)');
+    coneGrad.addColorStop(0.7, 'rgba(253, 224, 71, 0.38)');
+    coneGrad.addColorStop(1, 'rgba(255, 255, 255, 0.75)');
+    ctx.fillStyle = coneGrad;
+    ctx.beginPath();
+    ctx.moveTo(r + 14, 2);
+    ctx.lineTo(-r - 48, -24);
+    ctx.lineTo(-r - 36, 0);
+    ctx.lineTo(-r - 48, 24);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.strokeStyle = 'rgba(254, 249, 195, 0.94)';
     ctx.lineWidth = 3.5;
     ctx.lineCap = 'round';
     ctx.beginPath();
-    ctx.moveTo(-r - 8, -9);
-    ctx.lineTo(-r - 28, -14);
+    ctx.moveTo(-r - 8, -10);
+    ctx.lineTo(-r - 40, -18);
     ctx.moveTo(-r - 10, 0);
-    ctx.lineTo(-r - 36, 0);
-    ctx.moveTo(-r - 8, 9);
-    ctx.lineTo(-r - 28, 14);
+    ctx.lineTo(-r - 48, 0);
+    ctx.moveTo(-r - 8, 10);
+    ctx.lineTo(-r - 40, 18);
     ctx.stroke();
-  } else if (flying && abilityUsed && type === 'boulder') {
-    ctx.strokeStyle = 'rgba(253, 230, 138, 0.82)';
-    ctx.lineWidth = 4;
+  } else if (flying && abilityUsed && (type === 'terence' || type === 'silver')) {
+    const auraColor = type === 'silver' ? 'rgba(186, 230, 253,' : 'rgba(251, 191, 36,';
+    const slamGrad = ctx.createRadialGradient(0, 4, r * 0.4, 0, 4, r + 18);
+    slamGrad.addColorStop(0, `${auraColor} 0.38)`);
+    slamGrad.addColorStop(1, `${auraColor} 0)`);
+    ctx.fillStyle = slamGrad;
+    ctx.beginPath();
+    ctx.arc(0, 4, r + 18, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = type === 'silver' ? 'rgba(224,242,254,0.92)' : 'rgba(253,230,138,0.92)';
+    ctx.lineWidth = 4.2;
     ctx.lineCap = 'round';
     ctx.beginPath();
-    ctx.moveTo(-r * 0.7, -r - 6);
-    ctx.lineTo(-r * 0.7, -r - 26);
+    ctx.moveTo(-r * 0.78, -r - 4);
+    ctx.lineTo(-r * 0.78, -r - 36);
     ctx.moveTo(0, -r - 10);
-    ctx.lineTo(0, -r - 34);
-    ctx.moveTo(r * 0.7, -r - 6);
-    ctx.lineTo(r * 0.7, -r - 26);
+    ctx.lineTo(0, -r - 44);
+    ctx.moveTo(r * 0.78, -r - 4);
+    ctx.lineTo(r * 0.78, -r - 36);
+    ctx.stroke();
+  } else if (flying && abilityUsed && type === 'hal') {
+    ctx.strokeStyle = 'rgba(74, 222, 128, 0.72)';
+    ctx.lineWidth = 3.5;
+    ctx.setLineDash([10, 8]);
+    ctx.beginPath();
+    ctx.arc(0, 0, r + 11, time * 12, time * 12 + Math.PI * 1.5);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  } else if (flying && abilityUsed && type === 'stella') {
+    ctx.strokeStyle = 'rgba(249, 168, 212, 0.85)';
+    ctx.fillStyle = 'rgba(251, 207, 232, 0.2)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(0, 0, r + 12, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  } else if (flying && abilityUsed && type === 'blues') {
+    ctx.strokeStyle = 'rgba(186, 230, 253, 0.8)';
+    ctx.lineWidth = 2.8;
+    ctx.beginPath();
+    ctx.moveTo(-r - 6, -6);
+    ctx.lineTo(-r - 24, -10);
+    ctx.moveTo(-r - 6, 6);
+    ctx.lineTo(-r - 24, 10);
+    ctx.stroke();
+  } else if (flying && fuseUrgent && type === 'bomb') {
+    const pulse = 0.5 + 0.5 * Math.sin(time * 34);
+    ctx.save();
+    ctx.strokeStyle = `rgba(251, 146, 60, ${0.45 + pulse * 0.45})`;
+    ctx.lineWidth = 3.5;
+    ctx.setLineDash([7, 6]);
+    ctx.beginPath();
+    ctx.arc(0, 0, r + 14 + pulse * 8, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+  } else if (flying && type === 'red') {
+    ctx.strokeStyle = 'rgba(254, 202, 202, 0.65)';
+    ctx.lineWidth = 2.8;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-r - 8, -7);
+    ctx.lineTo(-r - 22, -9);
+    ctx.moveTo(-r - 8, 7);
+    ctx.lineTo(-r - 22, 9);
     ctx.stroke();
   }
 
-  // Subtle pull tension wobble when stretched near max
+  // Pull tension wobble when stretched near max
   if (aimPower > 0.72) {
     const jitter = (aimPower - 0.72) * 5;
     ctx.translate(Math.sin(time * 58) * jitter, Math.cos(time * 64) * jitter * 0.6);
   }
 
-  // Tail feathers (at -X) with lively flutter
-  const flutter = flying ? Math.sin(time * 28) * 0.16 : aimPower > 0 ? Math.sin(time * 16) * 0.08 : Math.sin(time * 4.5) * 0.05;
-  ctx.fillStyle = type === 'boomer' ? '#1e293b' : '#7f1d1d';
-  if (type === 'zephyr') ctx.fillStyle = '#0369a1';
-  if (type === 'boulder') ctx.fillStyle = '#78350f';
+  const flutter = flying
+    ? Math.sin(time * 28) * 0.16
+    : aimPower > 0
+      ? Math.sin(time * 16) * 0.08
+      : Math.sin(time * 4.5) * 0.05;
+
+  // Tail feathers (at -X)
+  ctx.fillStyle = BIRD_TAIL_COLORS[type];
   ctx.strokeStyle = '#0f172a';
   ctx.lineWidth = 2;
   for (let i = -1; i <= 1; i++) {
     ctx.save();
     ctx.rotate(i * 0.28 + flutter);
     ctx.beginPath();
-    ctx.roundRect(-r - 12, -3.5, 16, 7, 3);
+    ctx.roundRect(-r - 11, -3.5, 15, 7, 3);
     ctx.fill();
     ctx.stroke();
     ctx.restore();
   }
 
-  // Special crest / bomb fuse on top
-  if (type === 'boomer') {
+  // Distinctive top crests / fuse
+  const [cLight, cMain, cDark] = BIRD_BODY_COLORS[type];
+  if (type === 'bomb') {
     ctx.strokeStyle = '#78350f';
     ctx.lineWidth = 4;
     ctx.beginPath();
     ctx.moveTo(0, -r + 2);
     ctx.quadraticCurveTo(4, -r - 12, -4, -r - 16);
     ctx.stroke();
-
     const sparkSpeed = fuseUrgent ? 38 : 18;
     const sparkBase = fuseUrgent ? 8.5 : 5;
     const pulse = sparkBase + Math.sin(time * sparkSpeed) * (fuseUrgent ? 3 : 2);
@@ -753,28 +1103,61 @@ export function drawBird2D(
     ctx.beginPath();
     ctx.arc(-4, -r - 17, pulse * 0.5, 0, Math.PI * 2);
     ctx.fill();
-  } else if (type === 'boulder') {
-    // Armored bronze plume
-    ctx.fillStyle = '#eab308';
-    ctx.strokeStyle = '#451a03';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(-4, -r + 2);
-    ctx.lineTo(4, -r - 13);
-    ctx.lineTo(10, -r + 2);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-  } else {
-    ctx.fillStyle = BIRD_META[type].color;
+  } else if (type === 'matilda') {
+    ctx.fillStyle = '#e2e8f0';
     ctx.strokeStyle = '#0f172a';
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.ellipse(-4, -r - 5, 5, 10, -0.35 + flutter * 0.8, 0, Math.PI * 2);
+    ctx.ellipse(-4, -r - 4, 5, 9, -0.45, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
     ctx.beginPath();
-    ctx.ellipse(4, -r - 2, 4, 8, 0.25 + flutter * 0.5, 0, Math.PI * 2);
+    ctx.ellipse(4, -r - 5, 5, 9, 0.35, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  } else if (type === 'silver') {
+    ctx.fillStyle = cDark;
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(-6, -r + 3);
+    ctx.quadraticCurveTo(-2, -r - 14, 10, -r - 8);
+    ctx.quadraticCurveTo(2, -r - 3, 4, -r + 3);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  } else if (type === 'bubbles') {
+    ctx.fillStyle = '#111827';
+    ctx.beginPath();
+    ctx.moveTo(-3, -r + 2);
+    ctx.lineTo(-1, -r - 9);
+    ctx.lineTo(3, -r + 1);
+    ctx.lineTo(7, -r - 7);
+    ctx.lineTo(8, -r + 3);
+    ctx.closePath();
+    ctx.fill();
+  } else if (type === 'stella') {
+    ctx.fillStyle = '#f472b6';
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.ellipse(-5, -r - 4, 6, 10, -0.6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.ellipse(2, -r - 6, 5, 9, -0.25, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  } else {
+    ctx.fillStyle = cMain;
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.ellipse(-4, -r - 4, 5, 9, -0.35 + flutter * 0.8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.ellipse(4, -r - 2, 4, 7, 0.25 + flutter * 0.5, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
   }
@@ -782,35 +1165,40 @@ export function drawBird2D(
   // Main body silhouette
   ctx.lineWidth = 2.8;
   ctx.strokeStyle = '#0f172a';
-  if (type === 'zephyr') {
-    // Sleek triangular dart body
+  if (type === 'chuck') {
+    // Iconic triangular yellow body
     const g = ctx.createLinearGradient(0, -r, 0, r);
-    g.addColorStop(0, '#38bdf8');
-    g.addColorStop(1, '#0284c7');
+    g.addColorStop(0, cLight);
+    g.addColorStop(0.55, cMain);
+    g.addColorStop(1, cDark);
     ctx.fillStyle = g;
     ctx.beginPath();
-    ctx.moveTo(r + 6, 4);
-    ctx.quadraticCurveTo(-r * 0.4, -r * 1.15, -r * 1.05, r * 0.72);
-    ctx.quadraticCurveTo(0, r * 1.05, r + 6, 4);
+    ctx.moveTo(0, -r * 1.18);
+    ctx.quadraticCurveTo(r * 0.9, r * 0.1, r * 1.05, r * 0.86);
+    ctx.quadraticCurveTo(0, r * 1.08, -r * 1.05, r * 0.86);
+    ctx.quadraticCurveTo(-r * 0.88, r * 0.08, 0, -r * 1.18);
     ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  } else if (type === 'matilda') {
+    // Plump oval white hen
+    const g = ctx.createRadialGradient(-r * 0.2, -r * 0.25, r * 0.15, 0, 0, r * 1.15);
+    g.addColorStop(0, cLight);
+    g.addColorStop(1, cDark);
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, r * 0.94, r * 1.08, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
   } else {
     const grad = ctx.createRadialGradient(-r * 0.25, -r * 0.3, r * 0.15, 0, 0, r * 1.1);
-    if (type === 'ruby') {
-      grad.addColorStop(0, '#ff6b6b');
-      grad.addColorStop(1, '#c91d2b');
-    } else if (type === 'boomer') {
-      if (fuseUrgent && Math.sin(time * 32) > 0) {
-        grad.addColorStop(0, '#fb923c');
-        grad.addColorStop(1, '#7f1d1d');
-      } else {
-        grad.addColorStop(0, '#64748b');
-        grad.addColorStop(1, '#1e293b');
-      }
+    if (type === 'bomb' && fuseUrgent && Math.sin(time * 32) > 0) {
+      grad.addColorStop(0, '#fb923c');
+      grad.addColorStop(1, '#7f1d1d');
     } else {
-      grad.addColorStop(0, '#fbbf24');
-      grad.addColorStop(1, '#9a4408');
+      grad.addColorStop(0, cLight);
+      grad.addColorStop(0.6, cMain);
+      grad.addColorStop(1, cDark);
     }
     ctx.fillStyle = grad;
     ctx.beginPath();
@@ -819,63 +1207,89 @@ export function drawBird2D(
     ctx.stroke();
   }
 
-  // Soft cream belly
-  ctx.fillStyle = type === 'boomer' ? '#64748b' : type === 'zephyr' ? '#e0f2fe' : '#fdecc8';
+  // Soft belly patch
+  ctx.fillStyle = BIRD_BELLY_COLORS[type];
   ctx.beginPath();
-  ctx.ellipse(3, r * 0.56, r * 0.62, r * 0.36, 0, 0, Math.PI * 2);
+  ctx.ellipse(3, r * 0.56, r * 0.62, r * 0.34, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  // Boulder headband
-  if (type === 'boulder') {
-    ctx.strokeStyle = '#92400e';
-    ctx.lineWidth = 6;
+  // Stella rosy cheeks / Matilda pink cheeks
+  if (type === 'stella' || type === 'matilda') {
+    ctx.fillStyle = type === 'stella' ? 'rgba(244,114,182,0.55)' : 'rgba(251,113,133,0.45)';
     ctx.beginPath();
-    ctx.arc(0, 0, r * 0.85, Math.PI * 1.18, Math.PI * 1.88);
+    ctx.ellipse(r * 0.52, r * 0.16, r * 0.18, r * 0.11, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Silver wing band accent
+  if (type === 'silver') {
+    ctx.strokeStyle = '#64748b';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(-r * 0.2, r * 0.15, r * 0.42, 0.2, 2.2);
     ctx.stroke();
   }
 
   // Eyes facing +X
-  const ex = type === 'zephyr' ? 2 : r * 0.28;
+  const ex = type === 'chuck' ? 1 : r * 0.26;
   const ey = -r * 0.12;
   const eyeScale = flying ? 1.12 : 1;
+  const eyeR = Math.min(r * 0.24, 9) * eyeScale;
   ctx.fillStyle = '#ffffff';
   ctx.strokeStyle = '#0f172a';
   ctx.lineWidth = 2;
   for (let i = 0; i < EYE_OFFSETS_BIRD.length; i++) {
-    const ox = EYE_OFFSETS_BIRD[i];
+    const ox = EYE_OFFSETS_BIRD[i] * (inflated ? 1.55 : 1);
     ctx.beginPath();
-    ctx.arc(ex + ox, ey, r * 0.24 * eyeScale, 0, Math.PI * 2);
+    ctx.arc(ex + ox, ey, eyeR, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
     ctx.fillStyle = '#0f172a';
     ctx.beginPath();
-    ctx.arc(ex + ox + 2.5, ey + 0.5, r * 0.1, 0, Math.PI * 2);
+    ctx.arc(ex + ox + 2.2, ey + 0.5, eyeR * 0.42, 0, Math.PI * 2);
     ctx.fill();
     ctx.fillStyle = '#ffffff';
   }
 
-  // Determined angled eyebrows (lower slightly when straining at high aim power)
+  // Determined eyebrows (heavier for Red/Terence, light arched for Stella/Matilda)
   const browDrop = aimPower * 3;
-  ctx.strokeStyle = type === 'boulder' ? '#451a03' : '#0f172a';
-  ctx.lineWidth = 4.2;
+  ctx.strokeStyle = type === 'terence' ? '#1c1917' : type === 'bomb' ? '#92400e' : '#0f172a';
+  ctx.lineWidth = type === 'terence' ? 6.2 : type === 'stella' || type === 'matilda' ? 2.6 : 4.2;
   ctx.lineCap = 'round';
   ctx.beginPath();
-  ctx.moveTo(ex - 11, ey - 9 + browDrop);
-  ctx.lineTo(ex + 2, ey - 4 + browDrop);
-  ctx.lineTo(ex + 13, ey - 10 + browDrop);
+  if (type === 'stella') {
+    ctx.moveTo(ex - 9, ey - 10);
+    ctx.quadraticCurveTo(ex - 4, ey - 14, ex + 1, ey - 10);
+    ctx.moveTo(ex + 3, ey - 10);
+    ctx.quadraticCurveTo(ex + 8, ey - 14, ex + 13, ey - 10);
+  } else {
+    ctx.moveTo(ex - 11, ey - 9 + browDrop);
+    ctx.lineTo(ex + 2, ey - 4 + browDrop);
+    ctx.lineTo(ex + 13, ey - 10 + browDrop);
+  }
   ctx.stroke();
 
-  // Sculpted orange beak pointing right (+X)
-  ctx.fillStyle = '#f59e0b';
+  // Beak pointing right (+X) — Hal gets his signature long curved toucan beak!
+  ctx.fillStyle = type === 'hal' ? '#fb923c' : '#f59e0b';
   ctx.strokeStyle = '#0f172a';
   ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(ex + 7, ey + 3);
-  ctx.lineTo(r + 12, ey + 7);
-  ctx.lineTo(ex + 7, ey + 15);
-  ctx.closePath();
-  ctx.fill();
-  ctx.stroke();
+  if (type === 'hal') {
+    ctx.beginPath();
+    ctx.moveTo(ex + 6, ey + 1);
+    ctx.quadraticCurveTo(r + 22, ey - 3, r + 26, ey + 16);
+    ctx.quadraticCurveTo(r + 12, ey + 12, ex + 5, ey + 14);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  } else {
+    ctx.beginPath();
+    ctx.moveTo(ex + 7, ey + 3);
+    ctx.lineTo(r + (inflated ? 10 : 12), ey + 7);
+    ctx.lineTo(ex + 7, ey + 15);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
 
   ctx.restore();
 }

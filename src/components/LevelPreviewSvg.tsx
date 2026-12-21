@@ -1,3 +1,4 @@
+import { useId } from 'react';
 import { PIG_STATS, WORLD_2D, type LevelDef, type ThemeId } from '../game/types';
 
 const PREVIEW_PALETTES: Record<
@@ -53,11 +54,12 @@ export function LevelPreviewSvg({
 }: LevelPreviewSvgProps) {
   const pal = PREVIEW_PALETTES[level.theme];
   const gY = WORLD_2D.GROUND_Y;
-  const gradId = `lvl-sky-${level.id}`;
+  const uid = useId().replace(/:/g, '');
+  const gradId = `lvl-sky-${level.id}-${uid}`;
 
   return (
     <svg
-      viewBox="700 180 720 490"
+      viewBox="680 120 760 550"
       preserveAspectRatio="xMidYMax slice"
       className={`${className} ${locked ? 'grayscale opacity-50' : ''}`}
       aria-hidden="true"
@@ -70,60 +72,129 @@ export function LevelPreviewSvg({
       </defs>
 
       {/* Sky */}
-      <rect x="680" y="160" width="760" height="530" fill={`url(#${gradId})`} />
+      <rect x="660" y="100" width="800" height="590" fill={`url(#${gradId})`} />
 
       {/* Sun */}
-      <circle cx="1300" cy="275" r="46" fill={pal.sun} opacity="0.32" />
-      <circle cx="1300" cy="275" r="26" fill={pal.sun} />
+      <circle cx="1320" cy="220" r="46" fill={pal.sun} opacity="0.32" />
+      <circle cx="1320" cy="220" r="26" fill={pal.sun} />
 
       {/* Clouds */}
       <g fill="#ffffff" opacity="0.72">
-        <circle cx="810" cy="270" r="22" />
-        <circle cx="838" cy="262" r="26" />
-        <circle cx="868" cy="270" r="20" />
-        <circle cx="1110" cy="242" r="18" />
-        <circle cx="1132" cy="236" r="22" />
-        <circle cx="1156" cy="242" r="16" />
+        <circle cx="810" cy="220" r="22" />
+        <circle cx="838" cy="212" r="26" />
+        <circle cx="868" cy="220" r="20" />
+        <circle cx="1110" cy="192" r="18" />
+        <circle cx="1132" cy="186" r="22" />
+        <circle cx="1156" cy="192" r="16" />
       </g>
 
       {/* Distant mountains */}
-      <polygon points="690,620 880,365 1070,620" fill={pal.mtn} opacity="0.58" />
-      <polygon points="990,620 1200,325 1430,620" fill={pal.mtn} opacity="0.65" />
+      <polygon points="690,620 880,340 1070,620" fill={pal.mtn} opacity="0.58" />
+      <polygon points="990,620 1200,300 1430,620" fill={pal.mtn} opacity="0.65" />
 
       {/* Rolling hill */}
-      <path d="M 680 620 Q 920 510 1160 560 Q 1320 590 1440 530 L 1440 620 Z" fill={pal.hill} />
+      <path d="M 660 620 Q 920 500 1160 555 Q 1320 590 1460 520 L 1460 620 Z" fill={pal.hill} />
 
       {/* Ground */}
-      <rect x="680" y={gY} width="760" height="80" fill={pal.dirt} />
-      <rect x="680" y={gY - 4} width="760" height="14" fill={pal.grass} />
+      <rect x="660" y={gY} width="800" height="90" fill={pal.dirt} />
+      <rect x="660" y={gY - 4} width="800" height="14" fill={pal.grass} />
 
-      {/* Actual blocks from level definition */}
+      {/* Floating islands & earth terraces */}
+      {level.platforms?.map((plat, i) => {
+        const left = plat.x - plat.w / 2;
+        const bottom = plat.topY + plat.h;
+        return (
+          <g key={`plat-${i}`}>
+            {plat.kind === 'island' ? (
+              <path
+                d={`M ${left} ${plat.topY + 4} L ${left + plat.w} ${plat.topY + 4} L ${left + plat.w - 10} ${bottom - 6} L ${plat.x} ${bottom + 14} L ${left + 10} ${bottom - 6} Z`}
+                fill={pal.dirt}
+                stroke="#3d2410"
+                strokeWidth="4"
+                strokeLinejoin="round"
+              />
+            ) : (
+              <rect
+                x={left}
+                y={plat.topY}
+                width={plat.w}
+                height={plat.h}
+                rx="4"
+                fill={pal.dirt}
+                stroke="#3d2410"
+                strokeWidth="4"
+              />
+            )}
+            <rect
+              x={left - 3}
+              y={plat.topY - 3}
+              width={plat.w + 6}
+              height={12}
+              rx="4"
+              fill={pal.grass}
+            />
+          </g>
+        );
+      })}
+
+      {/* Actual blocks from level definition (including triangles & wedges) */}
       {level.blocks.map((blk, i) => {
         const style = BLOCK_FILL[blk.material] ?? BLOCK_FILL.wood;
         const deg = blk.angle ? (blk.angle * 180) / Math.PI : 0;
+        const hw = blk.w / 2;
+        const hh = blk.h / 2;
+        const shape = blk.shape ?? 'rect';
         return (
           <g
             key={i}
             transform={`translate(${blk.x} ${blk.y})${deg ? ` rotate(${deg})` : ''}`}
           >
-            <rect
-              x={-blk.w / 2}
-              y={-blk.h / 2}
-              width={blk.w}
-              height={blk.h}
-              rx="3"
-              fill={style.fill}
-              stroke={style.stroke}
-              strokeWidth="4"
-            />
-            {blk.material === 'tnt' && (
-              <rect
-                x={-blk.w / 2 + 4}
-                y={-9}
-                width={blk.w - 8}
-                height={18}
-                fill="#fef3c7"
+            {shape === 'triangle' ? (
+              <polygon
+                points={`${-hw},${hh} 0,${-hh} ${hw},${hh}`}
+                fill={style.fill}
+                stroke={style.stroke}
+                strokeWidth="4"
+                strokeLinejoin="round"
               />
+            ) : shape === 'wedge_l' ? (
+              <polygon
+                points={`${-hw},${hh} ${-hw},${-hh} ${hw},${hh}`}
+                fill={style.fill}
+                stroke={style.stroke}
+                strokeWidth="4"
+                strokeLinejoin="round"
+              />
+            ) : shape === 'wedge_r' ? (
+              <polygon
+                points={`${-hw},${hh} ${hw},${-hh} ${hw},${hh}`}
+                fill={style.fill}
+                stroke={style.stroke}
+                strokeWidth="4"
+                strokeLinejoin="round"
+              />
+            ) : (
+              <>
+                <rect
+                  x={-hw}
+                  y={-hh}
+                  width={blk.w}
+                  height={blk.h}
+                  rx="3"
+                  fill={style.fill}
+                  stroke={style.stroke}
+                  strokeWidth="4"
+                />
+                {blk.material === 'tnt' && (
+                  <rect
+                    x={-hw + 4}
+                    y={-9}
+                    width={blk.w - 8}
+                    height={18}
+                    fill="#fef3c7"
+                  />
+                )}
+              </>
             )}
           </g>
         );

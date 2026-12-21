@@ -51,6 +51,9 @@ export class HandTracker {
   private rafId = 0;
   private lastVideoTime = -1;
   private running = false;
+  private initPromise: Promise<void> | null = null;
+  private sessionId = 0;
+  private disposed = false;
 
   // Smoothed state
   private sx = 0.5;
@@ -64,6 +67,7 @@ export class HandTracker {
 
   private status: CameraStatus = 'idle';
   private errorMessage = '';
+  private showOverlay = true;
 
   private onStatus?: (status: CameraStatus, errorMessage: string) => void;
   private onHand?: (state: HandInputState) => void;
@@ -87,6 +91,16 @@ export class HandTracker {
       this.video.srcObject = this.stream;
       void this.video.play().catch(() => {});
     }
+    if (!this.showOverlay) {
+      this.clearOverlay();
+    }
+  }
+
+  public setShowOverlay(show: boolean): void {
+    this.showOverlay = show;
+    if (!show) {
+      this.clearOverlay();
+    }
   }
 
   private setStatus(status: CameraStatus, msg = ''): void {
@@ -95,16 +109,93 @@ export class HandTracker {
     this.onStatus?.(status, msg);
   }
 
-  public async start(): Promise<void> {
-    if (this.running) return;
+  private handleTrackEnded = (): void => {
+    if (this.disposed) return;
+    this.sessionId++;
+    this.running = false;
+    this.initPromise = null;
+    this.stopLoop();
+    this.releaseStream();
+    this.clearOverlay();
+    this.resetGestureState();
+    this.emitNoHand();
+    this.setStatus('unavailable', 'Camera disconnected. Mouse controls are active.');
+  };
+
+  private stopLoop(): void {
+    if (this.rafId) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = 0;
+    }
+    this.lastVideoTime = -1;
+  }
+
+  private releaseStream(target?: MediaStream | null): void {
+    const stream = target ?? this.stream;
+    if (stream) {
+      for (const track of stream.getTracks()) {
+        track.removeEventListener('ended', this.handleTrackEnded);
+        track.stop();
+      }
+      if (!target || target === this.stream) {
+        this.stream = null;
+      }
+    }
+    if ((!target || target === this.stream) && this.video) {
+      this.video.srcObject = null;
+    }
+  }
+
+  private resetGestureState(): void {
+    this.isPinching = false;
+    this.openPalmSince = 0;
+    this.openPalmFired = false;
+    this.lostHandFrames = 0;
+    this.sPinch = 1.0;
+    this.sx = 0.5;
+    this.sy = 0.5;
+    this.sScale = 0.2;
+  }
+
+  private emitNoHand(): void {
+    this.onHand?.({
+      hasHand: false,
+      gesture: 'none',
+      cursorX: this.sx,
+      cursorY: this.sy,
+      handScale: this.sScale,
+      pinchDistance: 1,
+      openPalmReset: false,
+    });
+  }
+
+  public start(): Promise<void> {
+    if (this.disposed || this.running) return Promise.resolve();
+    if (this.initPromise) return this.initPromise;
+
+    const currentSession = ++this.sessionId;
+    const promise = this.initialize(currentSession).finally(() => {
+      if (this.initPromise === promise) {
+        this.initPromise = null;
+      }
+    });
+    this.initPromise = promise;
+    return promise;
+  }
+
+  private async initialize(session: number): Promise<void> {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       this.setStatus('unavailable', 'Webcam API not available in this browser.');
       return;
     }
 
+    this.releaseStream();
+    this.resetGestureState();
     this.setStatus('requesting');
+
+    let acquiredStream: MediaStream;
     try {
-      this.stream = await navigator.mediaDevices.getUserMedia({
+      acquiredStream = await navigator.mediaDevices.getUserMedia({
         video: {
           facingMode: 'user',
           width: { ideal: 640 },
@@ -113,6 +204,7 @@ export class HandTracker {
         audio: false,
       });
     } catch (err) {
+      if (session !== this.sessionId || this.disposed) return;
       const name = err instanceof DOMException ? err.name : '';
       if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
         this.setStatus('denied', 'Camera permission denied. Mouse controls are active.');
@@ -122,8 +214,20 @@ export class HandTracker {
       return;
     }
 
+    // Abort cleanly if stop()/dispose() happened while waiting for permission
+    if (session !== this.sessionId || this.disposed) {
+      this.releaseStream(acquiredStream);
+      return;
+    }
+
+    this.releaseStream();
+    this.stream = acquiredStream;
+    for (const track of acquiredStream.getVideoTracks()) {
+      track.addEventListener('ended', this.handleTrackEnded);
+    }
+
     if (this.video) {
-      this.video.srcObject = this.stream;
+      this.video.srcObject = acquiredStream;
       try {
         await this.video.play();
       } catch {
@@ -131,12 +235,22 @@ export class HandTracker {
       }
     }
 
+    if (session !== this.sessionId || this.disposed) {
+      this.releaseStream(acquiredStream);
+      return;
+    }
+
     this.setStatus('loading_model');
     try {
       if (!this.landmarker) {
         const vision = await FilesetResolver.forVisionTasks(WASM_CDN);
+        if (session !== this.sessionId || this.disposed) {
+          this.releaseStream(acquiredStream);
+          return;
+        }
+        let created: HandLandmarker;
         try {
-          this.landmarker = await HandLandmarker.createFromOptions(vision, {
+          created = await HandLandmarker.createFromOptions(vision, {
             baseOptions: {
               modelAssetPath: MODEL_URL,
               delegate: 'GPU',
@@ -149,7 +263,7 @@ export class HandTracker {
           });
         } catch {
           // Graceful fallback to CPU delegate for laptops/VMs without WebGL delegate support
-          this.landmarker = await HandLandmarker.createFromOptions(vision, {
+          created = await HandLandmarker.createFromOptions(vision, {
             baseOptions: {
               modelAssetPath: MODEL_URL,
               delegate: 'CPU',
@@ -161,47 +275,52 @@ export class HandTracker {
             minTrackingConfidence: 0.5,
           });
         }
+
+        if (this.disposed) {
+          created.close();
+          this.releaseStream(acquiredStream);
+          return;
+        }
+        this.landmarker = created;
       }
     } catch {
-      this.setStatus('error', 'Hand model could not load. Mouse controls are active.');
+      this.releaseStream(acquiredStream);
+      this.clearOverlay();
+      this.resetGestureState();
+      this.emitNoHand();
+      if (session === this.sessionId && !this.disposed) {
+        this.setStatus('error', 'Hand model could not load. Mouse controls are active.');
+      }
       return;
     }
 
+    if (session !== this.sessionId || this.disposed) {
+      this.releaseStream(acquiredStream);
+      return;
+    }
+
+    this.lastVideoTime = -1;
     this.running = true;
     this.setStatus('active');
     this.loop();
   }
 
   public stop(): void {
+    this.sessionId++;
     this.running = false;
-    if (this.rafId) {
-      cancelAnimationFrame(this.rafId);
-      this.rafId = 0;
-    }
-    if (this.stream) {
-      this.stream.getTracks().forEach((t) => t.stop());
-      this.stream = null;
-    }
-    if (this.video) {
-      this.video.srcObject = null;
-    }
+    this.initPromise = null;
+    this.stopLoop();
+    this.releaseStream();
     this.clearOverlay();
-    this.isPinching = false;
-    this.onHand?.({
-      hasHand: false,
-      gesture: 'none',
-      cursorX: this.sx,
-      cursorY: this.sy,
-      handScale: this.sScale,
-      pinchDistance: 1,
-      openPalmReset: false,
-    });
+    this.resetGestureState();
+    this.emitNoHand();
     if (this.status === 'active' || this.status === 'loading_model' || this.status === 'requesting') {
       this.setStatus('idle');
     }
   }
 
   public dispose(): void {
+    this.disposed = true;
     this.stop();
     if (this.landmarker) {
       this.landmarker.close();
@@ -314,7 +433,9 @@ export class HandTracker {
       gesture = 'open_palm';
     }
 
-    this.drawOverlay(landmarks, gesture);
+    if (this.showOverlay) {
+      this.drawOverlay(landmarks, gesture);
+    }
 
     this.onHand?.({
       hasHand: true,

@@ -157,6 +157,7 @@ export interface GameHudSnapshot {
   slowMotion: boolean;
   starsEarned: number;
   bonusBirds: number;
+  isNewBest?: boolean;
   handCursor: { x: number; y: number; visible: boolean; pinching: boolean };
   popups: FloatingPopup[];
   muted: boolean;
@@ -166,6 +167,7 @@ export interface GameHudSnapshot {
 export interface LevelProgress {
   stars: number;
   bestScore: number;
+  completed?: boolean;
 }
 
 export const WORLD_2D = {

@@ -4,6 +4,7 @@ import {
   type BlockDef,
   type BlockMaterial,
   type LevelDef,
+  type LevelProgress,
   type PigDef,
   type PigType,
 } from './types';
@@ -366,13 +367,58 @@ export const LEVELS: LevelDef[] = [
   },
 ];
 
-export function loadProgress(): Record<number, { stars: number; bestScore: number }> {
+const VALID_LEVEL_IDS = new Set<number>(LEVELS.map((l) => l.id));
+const LEVEL_ID_PATTERN = /^\d+$/;
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function sanitizeStars(value: number): number {
+  return Math.min(3, Math.max(0, Math.trunc(value)));
+}
+
+function sanitizeScore(value: number): number {
+  return Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.floor(value)));
+}
+
+function validateProgress(raw: unknown): Record<number, LevelProgress> {
+  if (!isPlainObject(raw)) return {};
+
+  const validated: Record<number, LevelProgress> = {};
+  for (const [key, entry] of Object.entries(raw)) {
+    if (!LEVEL_ID_PATTERN.test(key)) continue;
+    const levelId = Number(key);
+    if (!VALID_LEVEL_IDS.has(levelId)) continue;
+    if (!isPlainObject(entry)) continue;
+
+    const rawStars = entry.stars;
+    const rawBestScore = entry.bestScore;
+    const rawCompleted = entry.completed;
+
+    if (typeof rawStars !== 'number' || !Number.isFinite(rawStars)) continue;
+    if (typeof rawBestScore !== 'number' || !Number.isFinite(rawBestScore)) continue;
+    if (rawCompleted !== undefined && typeof rawCompleted !== 'boolean') continue;
+
+    const record: LevelProgress = {
+      stars: sanitizeStars(rawStars),
+      bestScore: sanitizeScore(rawBestScore),
+    };
+    if (rawCompleted !== undefined) {
+      record.completed = rawCompleted;
+    }
+    validated[levelId] = record;
+  }
+
+  return validated;
+}
+
+export function loadProgress(): Record<number, LevelProgress> {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    if (typeof parsed !== 'object' || parsed === null) return {};
-    return parsed;
+    const parsed: unknown = JSON.parse(raw);
+    return validateProgress(parsed);
   } catch {
     return {};
   }
@@ -382,12 +428,17 @@ export function saveLevelProgress(
   levelId: number,
   stars: number,
   score: number,
-): Record<number, { stars: number; bestScore: number }> {
+): Record<number, LevelProgress> {
   const current = loadProgress();
+  if (!VALID_LEVEL_IDS.has(levelId)) return current;
+
+  const safeStars = Number.isFinite(stars) ? sanitizeStars(stars) : 0;
+  const safeScore = Number.isFinite(score) ? sanitizeScore(score) : 0;
   const prev = current[levelId] ?? { stars: 0, bestScore: 0 };
   current[levelId] = {
-    stars: Math.max(prev.stars, stars),
-    bestScore: Math.max(prev.bestScore, score),
+    stars: Math.max(prev.stars, safeStars),
+    bestScore: Math.max(prev.bestScore, safeScore),
+    completed: true,
   };
   try {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(current));
@@ -399,8 +450,9 @@ export function saveLevelProgress(
 
 export function isLevelUnlocked(
   levelId: number,
-  progress: Record<number, { stars: number; bestScore: number }>,
+  progress: Record<number, LevelProgress>,
 ): boolean {
   if (levelId <= 1) return true;
-  return (progress[levelId - 1]?.stars ?? 0) >= 1;
+  const prev = progress[levelId - 1];
+  return Boolean(prev?.completed) || (prev?.stars ?? 0) >= 1;
 }

@@ -2,7 +2,13 @@
 
 A vibrant 2D physics slingshot arcade game built with **HTML5 2D Canvas**, **Matter.js**, **React**, and **MediaPipe Hand Landmarker** — featuring **10 destructible outdoor levels**, original cartoon birds and pigs, parallax scenery, slow-motion collapses, procedural Web Audio sound effects, and real-time webcam hand-gesture controls with full mouse backup.
 
-## Quick Start (Windows · Chrome / Edge)
+## Architecture
+
+- **`FeatherFling2DEngine` (`src/game/engine2d.ts`)**: Runs the fixed-timestep **Matter.js** physics simulation, game state machine, particle/shockwave effects, and **HTML5 2D Canvas** rendering (`src/game/renderer2d.ts`).
+- **`HandTracker` (`src/game/handTracker.ts`)**: Captures webcam frames locally and detects hand landmarks via **MediaPipe Hand Landmarker** (`@mediapipe/tasks-vision`) with pinch/open-palm gesture tracking.
+- **Progress Persistence (`src/game/levels.ts`)**: Validates and stores per-level completion, stars (`0–3`), and best scores in `localStorage`.
+
+## Quick Start
 
 1. Make sure **Node.js 18+** is installed.
 2. Install dependencies:
@@ -20,7 +26,7 @@ A vibrant 2D physics slingshot arcade game built with **HTML5 2D Canvas**, **Mat
 
 - **Point Index Finger**: Move the aiming cursor.
 - **Pinch Thumb + Index Finger**: Grab the bird inside the slingshot.
-- **Pull Hand Back / Down**: Stretch the elastic bands (watch the dotted trajectory arc and power gauge).
+- **Pull Hand Back / Down**: Stretch the elastic bands (watch the dotted trajectory arc, radial power arc, and power gauge).
 - **Release Pinch**: Launch the bird!
 - **Pinch Mid-Air**: Trigger the flying bird's special ability.
 - **Open Palm (hold briefly)**: Reset your aim.

@@ -1,5 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
-import { Camera, CameraOff, ChevronDown, ChevronUp, Hand, RefreshCw } from 'lucide-react';
+import {
+  Camera,
+  CameraOff,
+  ChevronDown,
+  ChevronUp,
+  Eye,
+  EyeOff,
+  Hand,
+  Loader2,
+  RefreshCw,
+  X,
+} from 'lucide-react';
 import type { CameraStatus, GestureKind } from '../game/types';
 
 interface WebcamPreviewProps {
@@ -7,8 +18,12 @@ interface WebcamPreviewProps {
   errorMessage: string;
   gesture: GestureKind;
   hasHand: boolean;
+  isPulling?: boolean;
+  showOverlay: boolean;
   onAttach: (video: HTMLVideoElement | null, overlay: HTMLCanvasElement | null) => void;
   onRetryCamera: () => void;
+  onDisableCamera: () => void;
+  onToggleOverlay: () => void;
 }
 
 const GESTURE_LABELS: Record<GestureKind, string> = {
@@ -24,12 +39,21 @@ export function WebcamPreview({
   errorMessage,
   gesture,
   hasHand,
+  isPulling = false,
+  showOverlay,
   onAttach,
   onRetryCamera,
+  onDisableCamera,
+  onToggleOverlay,
 }: WebcamPreviewProps) {
+  const isLoading = status === 'requesting' || status === 'loading_model';
+  const canDisableCamera = status === 'active' || isLoading;
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const [collapsed, setCollapsed] = useState(false);
+
+  const [collapsed, setCollapsed] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 768 : false,
+  );
 
   useEffect(() => {
     onAttach(videoRef.current, canvasRef.current);
@@ -40,25 +64,35 @@ export function WebcamPreview({
       <button
         type="button"
         onClick={() => setCollapsed(false)}
-        className="pointer-events-auto flex items-center gap-2 rounded-xl bg-slate-900/82 px-3 py-2 text-xs font-semibold text-white shadow-lg border border-white/15 hover:bg-slate-800/90 transition-colors whitespace-nowrap"
+        className="pointer-events-auto flex min-h-[44px] items-center gap-2 rounded-xl bg-slate-950/82 px-3 py-2 text-xs font-semibold text-white shadow-lg border border-white/15 hover:bg-slate-800/90 transition-colors cursor-pointer whitespace-nowrap backdrop-blur-sm"
         aria-label="Show webcam preview"
       >
-        <Camera className="h-4 w-4 text-sky-300" />
+        {status === 'active' ? (
+          <Hand className="h-4 w-4 text-emerald-300 shrink-0" />
+        ) : (
+          <Camera className="h-4 w-4 text-sky-300 shrink-0" />
+        )}
         <span>Hand Cam</span>
-        <ChevronUp className="h-3.5 w-3.5 text-slate-300" />
+        <ChevronUp className="h-3.5 w-3.5 text-slate-300 shrink-0 sm:rotate-0 rotate-180" />
       </button>
     );
   }
 
+  const isPinchActive = status === 'active' && hasHand && gesture === 'pinch' && !isPulling;
+  const isPullActive = status === 'active' && hasHand && (gesture === 'pull' || isPulling);
+  const isPalmActive = status === 'active' && hasHand && gesture === 'open_palm';
+
   return (
-    <div className="pointer-events-auto w-48 overflow-hidden rounded-2xl bg-slate-950/84 text-white shadow-2xl border border-white/15">
-      {/* Header row */}
-      <div className="flex items-center justify-between px-3 py-1.5 bg-slate-900/90 border-b border-white/10">
-        <div className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wide text-slate-100">
+    <div className="pointer-events-auto w-52 sm:w-56 overflow-hidden rounded-2xl bg-slate-950/86 text-white shadow-2xl border border-white/15 backdrop-blur-sm">
+      {/* Header row with status & camera controls */}
+      <div className="flex items-center justify-between gap-1.5 px-2.5 py-1.5 bg-slate-900/90 border-b border-white/10">
+        <div className="flex min-w-0 items-center gap-1.5 text-[11px] font-semibold tracking-wide text-slate-100">
           {status === 'active' ? (
-            <Hand className="h-3.5 w-3.5 text-emerald-300" />
+            <Hand className="h-3.5 w-3.5 shrink-0 text-emerald-300" />
+          ) : isLoading ? (
+            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-sky-300" />
           ) : (
-            <CameraOff className="h-3.5 w-3.5 text-amber-300" />
+            <CameraOff className="h-3.5 w-3.5 shrink-0 text-amber-300" />
           )}
           <span className="truncate">
             {status === 'active'
@@ -69,55 +103,107 @@ export function WebcamPreview({
                 ? 'Loading tracker'
                 : status === 'requesting'
                   ? 'Allow camera'
-                  : 'Mouse active'}
+                  : status === 'denied'
+                    ? 'Cam blocked'
+                    : status === 'unavailable'
+                      ? 'No camera'
+                      : status === 'error'
+                        ? 'Tracker error'
+                        : 'Camera off'}
           </span>
         </div>
-        <button
-          type="button"
-          onClick={() => setCollapsed(true)}
-          className="rounded-md p-0.5 text-slate-300 hover:bg-white/10 hover:text-white transition-colors"
-          aria-label="Hide webcam preview"
-        >
-          <ChevronDown className="h-3.5 w-3.5" />
-        </button>
+
+        <div className="flex shrink-0 items-center gap-0.5">
+          {status === 'active' && (
+            <button
+              type="button"
+              onClick={onToggleOverlay}
+              className={`flex h-7 w-7 items-center justify-center rounded-md transition-colors cursor-pointer ${
+                showOverlay
+                  ? 'text-sky-300 hover:bg-white/10'
+                  : 'text-slate-400 hover:bg-white/10 hover:text-white'
+              }`}
+              aria-label={showOverlay ? 'Hide hand skeleton overlay' : 'Show hand skeleton overlay'}
+              title={showOverlay ? 'Hide skeleton' : 'Show skeleton'}
+            >
+              {showOverlay ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+            </button>
+          )}
+
+          {canDisableCamera && (
+            <button
+              type="button"
+              onClick={onDisableCamera}
+              className="flex h-7 w-7 items-center justify-center rounded-md text-slate-300 hover:bg-rose-500/20 hover:text-rose-200 transition-colors cursor-pointer"
+              aria-label={isLoading ? 'Cancel camera setup' : 'Turn off camera'}
+              title={isLoading ? 'Cancel' : 'Turn off camera'}
+            >
+              {isLoading ? <X className="h-3.5 w-3.5" /> : <CameraOff className="h-3.5 w-3.5" />}
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setCollapsed(true)}
+            className="flex h-7 w-7 items-center justify-center rounded-md text-slate-300 hover:bg-white/10 hover:text-white transition-colors cursor-pointer"
+            aria-label="Hide webcam preview"
+            title="Minimize"
+          >
+            <ChevronDown className="h-3.5 w-3.5" />
+          </button>
+        </div>
       </div>
 
       {/* Mirrored video + live MediaPipe landmarks canvas */}
-      <div className="relative h-32 w-full bg-slate-900">
+      <div className="relative h-32 sm:h-36 w-full bg-slate-900">
         <video
           ref={videoRef}
           autoPlay
           playsInline
           muted
-          className={`h-full w-full object-cover -scale-x-100 ${status === 'active' || status === 'loading_model' ? 'opacity-100' : 'opacity-20'}`}
+          className={`h-full w-full object-cover -scale-x-100 transition-opacity duration-200 ${
+            status === 'active' || status === 'loading_model' ? 'opacity-100' : 'opacity-20'
+          }`}
         />
         <canvas
           ref={canvasRef}
           width={240}
           height={180}
-          className="pointer-events-none absolute inset-0 h-full w-full"
+          className={`pointer-events-none absolute inset-0 h-full w-full transition-opacity duration-150 ${
+            showOverlay ? 'opacity-100' : 'opacity-0'
+          }`}
         />
 
         {status !== 'active' && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 px-3 text-center bg-slate-950/65">
-            {status === 'requesting' || status === 'loading_model' ? (
-              <span className="text-[11px] font-medium text-sky-200">
-                {status === 'requesting'
-                  ? 'Click Allow for webcam'
-                  : 'Preparing MediaPipe...'}
-              </span>
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 px-3 text-center bg-slate-950/72">
+            {isLoading ? (
+              <>
+                <span className="text-[11px] font-medium text-sky-200 leading-snug">
+                  {status === 'requesting'
+                    ? 'Allow camera access to aim with your hand'
+                    : 'Preparing hand tracking...'}
+                </span>
+                <button
+                  type="button"
+                  onClick={onDisableCamera}
+                  className="flex min-h-[32px] items-center gap-1 rounded-lg bg-slate-800 px-3 py-1 text-[11px] font-semibold text-slate-200 border border-white/15 hover:bg-slate-700 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <X className="h-3 w-3" />
+                  <span>Cancel</span>
+                </button>
+              </>
             ) : (
               <>
                 <span className="text-[11px] leading-snug text-slate-200">
-                  {errorMessage || 'Webcam off — drag with mouse'}
+                  {errorMessage || 'Camera off — mouse & touch active'}
                 </span>
                 <button
                   type="button"
                   onClick={onRetryCamera}
-                  className="mt-0.5 flex items-center gap-1 rounded-lg bg-sky-500 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-sky-400 transition-colors whitespace-nowrap"
+                  className="flex min-h-[34px] items-center gap-1.5 rounded-lg bg-sky-500 px-3 py-1 text-[11px] font-semibold text-white hover:bg-sky-400 transition-colors cursor-pointer whitespace-nowrap"
                 >
                   <RefreshCw className="h-3 w-3" />
-                  <span>Enable Cam</span>
+                  <span>Enable Camera</span>
                 </button>
               </>
             )}
@@ -125,11 +211,23 @@ export function WebcamPreview({
         )}
       </div>
 
-      {/* Quiet legend */}
-      <div className="flex items-center justify-between px-2.5 py-1 text-[10px] text-slate-300 bg-slate-900/80 border-t border-white/10">
-        <span>Pinch: Grab</span>
-        <span>·</span>
-        <span>Palm: Reset</span>
+      {/* Live gesture highlight legend */}
+      <div className="flex items-center justify-between px-2.5 py-1.5 text-[10px] font-semibold bg-slate-900/90 border-t border-white/10">
+        <span className={isPinchActive ? 'text-amber-300' : 'text-slate-400'}>
+          Pinch: Grab
+        </span>
+        <span aria-hidden="true" className="text-white/20">
+          ·
+        </span>
+        <span className={isPullActive ? 'text-emerald-300' : 'text-slate-400'}>
+          Pull: Aim
+        </span>
+        <span aria-hidden="true" className="text-white/20">
+          ·
+        </span>
+        <span className={isPalmActive ? 'text-sky-300' : 'text-slate-400'}>
+          Palm: Reset
+        </span>
       </div>
     </div>
   );

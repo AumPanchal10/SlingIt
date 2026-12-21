@@ -32,7 +32,8 @@ interface BlockEntity {
   h: number;
   hp: number;
   maxHp: number;
-  damaged: boolean;
+  damageStage: 0 | 1 | 2;
+  flashTimer: number;
   destroyed: boolean;
 }
 
@@ -42,6 +43,7 @@ interface PigEntity {
   body: Matter.Body;
   hp: number;
   maxHp: number;
+  flashTimer: number;
   destroyed: boolean;
   blinkTimer: number;
   blinkDuration: number;
@@ -84,6 +86,17 @@ interface TrailDot {
   x: number;
   y: number;
   r: number;
+  color?: string;
+}
+
+const MAX_PARTICLES = 240;
+const MIN_COLLISION_SPEED = 1.7;
+const MIN_COLLISION_SPEED_SQ = MIN_COLLISION_SPEED * MIN_COLLISION_SPEED;
+
+interface CollisionEventItem {
+  a: Matter.Body;
+  b: Matter.Body;
+  speed: number;
 }
 
 export class FeatherFling2DEngine {
@@ -96,11 +109,10 @@ export class FeatherFling2DEngine {
   private physics!: Matter.Engine;
   private bodyToBlock = new Map<number, BlockEntity>();
   private bodyToPig = new Map<number, PigEntity>();
-  private pendingCollisions: Array<{
-    a: Matter.Body;
-    b: Matter.Body;
-    speed: number;
-  }> = [];
+  private pendingCollisions: CollisionEventItem[] = [];
+  private processingCollisions: CollisionEventItem[] = [];
+  private pendingCollisionCount = 0;
+  private processingCollisionCount = 0;
 
   // Entities
   private blocks: BlockEntity[] = [];
@@ -122,6 +134,7 @@ export class FeatherFling2DEngine {
   private bestScore = 0;
   private starsEarned = 0;
   private bonusBirds = 0;
+  private isNewBest = false;
 
   // Slingshot aiming
   private isAiming = false;
@@ -165,6 +178,9 @@ export class FeatherFling2DEngine {
   private slowMoTimer = 0;
   private slowMoCooldown = 0;
   private lastHudPush = 0;
+  private lastHudSnapshot: GameHudSnapshot | null = null;
+  private hintTimer = 0;
+  private tabHidden = typeof document !== 'undefined' ? document.hidden : false;
   private disposed = false;
 
   private cleanupListeners: () => void = () => {};
@@ -188,7 +204,9 @@ export class FeatherFling2DEngine {
     this.bindEvents();
 
     this.lastTs = performance.now();
-    this.loop(this.lastTs);
+    if (!this.tabHidden) {
+      this.rafId = requestAnimationFrame(this.loop);
+    }
   }
 
   private initPhysics(): void {
@@ -219,14 +237,25 @@ export class FeatherFling2DEngine {
     // Queue collisions safely — NEVER mutate world inside collisionStart!
     Matter.Events.on(this.physics, 'collisionStart', (event) => {
       if (this.phase === 'menu' || this.phase === 'intro' || this.phase === 'level_select') return;
-      for (const pair of event.pairs) {
+      const pairs = event.pairs;
+      for (let i = 0; i < pairs.length; i++) {
+        const pair = pairs[i];
         const a = pair.bodyA;
         const b = pair.bodyB;
         const dvx = a.velocity.x - b.velocity.x;
         const dvy = a.velocity.y - b.velocity.y;
-        const speed = Math.hypot(dvx, dvy);
-        if (speed > 1.7) {
-          this.pendingCollisions.push({ a, b, speed });
+        const speedSq = dvx * dvx + dvy * dvy;
+        if (speedSq > MIN_COLLISION_SPEED_SQ) {
+          const speed = Math.sqrt(speedSq);
+          const idx = this.pendingCollisionCount++;
+          const slot = this.pendingCollisions[idx];
+          if (slot) {
+            slot.a = a;
+            slot.b = b;
+            slot.speed = speed;
+          } else {
+            this.pendingCollisions.push({ a, b, speed });
+          }
         }
       }
     });
@@ -248,13 +277,16 @@ export class FeatherFling2DEngine {
     this.pigs = [];
     this.bodyToBlock.clear();
     this.bodyToPig.clear();
-    this.pendingCollisions = [];
-    this.particles = [];
-    this.rings = [];
-    this.trailDots = [];
-    this.popups = [];
+    this.pendingCollisionCount = 0;
+    this.processingCollisionCount = 0;
+    this.particles.length = 0;
+    this.rings.length = 0;
+    this.trailDots.length = 0;
+    this.popups.length = 0;
     this.slowMoTimer = 0;
     this.slowMoCooldown = 0;
+    this.hintTimer = 0;
+    this.progressHint = '';
     this.shake = 0;
   }
 
@@ -268,6 +300,7 @@ export class FeatherFling2DEngine {
     this.score = 0;
     this.starsEarned = 0;
     this.bonusBirds = 0;
+    this.isNewBest = false;
     this.birdsQueue = [...def.birds];
     this.phase = targetPhase;
     this.introTimer = 0;
@@ -328,7 +361,8 @@ export class FeatherFling2DEngine {
       h,
       hp: maxHp,
       maxHp,
-      damaged: false,
+      damageStage: 0,
+      flashTimer: 0,
       destroyed: false,
     };
     this.blocks.push(entity);
@@ -354,6 +388,7 @@ export class FeatherFling2DEngine {
       body,
       hp: stats.hp,
       maxHp: stats.hp,
+      flashTimer: 0,
       destroyed: false,
       blinkTimer: 1.5 + Math.random() * 2.5,
       blinkDuration: 0,
@@ -407,8 +442,32 @@ export class FeatherFling2DEngine {
 
     if (block.hp <= 0) {
       this.destroyBlock(block, true);
-    } else if (!block.damaged && block.hp < block.maxHp * 0.6 && block.material !== 'tnt') {
-      block.damaged = true;
+    } else {
+      if (rawDmg >= 3.2) {
+        block.flashTimer = 0.095;
+        const chipColor =
+          block.material === 'glass'
+            ? '#bae6fd'
+            : block.material === 'stone'
+              ? '#cbd5e1'
+              : block.material === 'tnt'
+                ? '#fb923c'
+                : '#dfa05c';
+        this.spawnBurst(
+          block.body.position.x,
+          block.body.position.y,
+          chipColor,
+          3,
+          block.material === 'glass' ? 'shard' : 'rect',
+          3.4,
+        );
+      }
+      const ratio = block.hp / block.maxHp;
+      if (ratio < 0.36) {
+        block.damageStage = 2;
+      } else if (ratio < 0.72) {
+        block.damageStage = 1;
+      }
     }
   }
 
@@ -440,15 +499,31 @@ export class FeatherFling2DEngine {
     }
 
     // Dramatic slow motion when multiple blocks cascade rapidly
-    const moving = this.blocks.filter((bl) => !bl.destroyed && bl.body.speed > 2.2).length;
-    if (moving >= 4) {
-      this.triggerSlowMo(0.95);
+    let moving = 0;
+    for (let i = 0; i < this.blocks.length; i++) {
+      const bl = this.blocks[i];
+      if (!bl.destroyed && bl.body.speed > 2.2) {
+        moving++;
+        if (moving >= 4) {
+          this.triggerSlowMo(0.95);
+          break;
+        }
+      }
     }
+  }
+
+  private countAlivePigs(): number {
+    let alive = 0;
+    for (let i = 0; i < this.pigs.length; i++) {
+      if (!this.pigs[i].destroyed) alive++;
+    }
+    return alive;
   }
 
   private damagePig(pig: PigEntity, dmg: number): void {
     if (pig.destroyed) return;
     pig.hp -= dmg;
+    if (dmg >= 3) pig.flashTimer = 0.11;
     if (pig.hp <= 0) {
       pig.destroyed = true;
       const x = pig.body.position.x;
@@ -469,8 +544,7 @@ export class FeatherFling2DEngine {
       );
       this.shake = Math.max(this.shake, pig.type === 'king' ? 13 : 6);
 
-      const left = this.pigs.filter((p) => !p.destroyed).length;
-      if (left === 0) {
+      if (this.countAlivePigs() === 0) {
         this.triggerSlowMo(1.5, true);
       }
     }
@@ -540,7 +614,9 @@ export class FeatherFling2DEngine {
     shape: 'rect' | 'circle' | 'shard',
     speed: number,
   ): void {
-    for (let i = 0; i < count; i++) {
+    const available = MAX_PARTICLES - this.particles.length;
+    const spawnCount = available < count ? Math.max(0, available) : count;
+    for (let i = 0; i < spawnCount; i++) {
       const a = Math.random() * Math.PI * 2;
       const sp = (0.35 + Math.random() * 0.9) * speed;
       this.particles.push({
@@ -702,13 +778,22 @@ export class FeatherFling2DEngine {
         y: bird.body.velocity.y * 0.45,
       });
       soundEngine.playDash();
-      this.spawnBurst(x, y, '#38bdf8', 12, 'circle', 5.2);
+      this.rings.push({
+        x,
+        y,
+        radius: 12,
+        maxRadius: 92,
+        alpha: 0.9,
+        color: '#38bdf8',
+      });
+      this.spawnBurst(x, y, '#7dd3fc', 16, 'shard', 6.4);
       this.addPopupScore(200, x, y, 'BOOST!', '#7dd3fc', 1.15);
     } else if (bird.type === 'boomer') {
       bird.abilityUsed = true;
       bird.visible = false;
       Matter.Composite.remove(this.physics.world, bird.body);
       this.triggerExplosion(x, y, 195, 0.28, false);
+      this.spawnBurst(x, y, '#fef08a', 10, 'circle', 6.0);
       this.addPopupScore(300, x, y, 'KA-BOOM!', '#fbbf24', 1.3);
     } else if (bird.type === 'boulder') {
       bird.abilityUsed = true;
@@ -717,6 +802,16 @@ export class FeatherFling2DEngine {
         y: 19,
       });
       soundEngine.playDash();
+      this.rings.push({
+        x,
+        y,
+        radius: 10,
+        maxRadius: 78,
+        alpha: 0.85,
+        color: '#fbbf24',
+      });
+      this.spawnBurst(x, y, '#fde68a', 12, 'rect', 5.0);
+      this.shake = Math.max(this.shake, 7);
       this.addPopupScore(200, x, y, 'SLAM!', '#fde68a', 1.15);
     }
     this.pushHud(true);
@@ -741,6 +836,7 @@ export class FeatherFling2DEngine {
     if (input.openPalmReset && this.phase === 'aiming' && this.isAiming) {
       this.resetAim();
       this.progressHint = 'Aim reset';
+      this.hintTimer = 1.45;
       this.pushHud(true);
       return;
     }
@@ -796,10 +892,18 @@ export class FeatherFling2DEngine {
     this.handWasPinching = pinching;
   }
 
+  private worldToScreenX(wx: number): number {
+    return (wx - this.camX) * this.camZoom + this.viewW * 0.5;
+  }
+
+  private worldToScreenY(wy: number): number {
+    return (wy - this.camY) * this.camZoom + this.viewH * 0.5;
+  }
+
   private worldToScreen(wx: number, wy: number): { x: number; y: number } {
     return {
-      x: (wx - this.camX) * this.camZoom + this.viewW * 0.5,
-      y: (wy - this.camY) * this.camZoom + this.viewH * 0.5,
+      x: this.worldToScreenX(wx),
+      y: this.worldToScreenY(wy),
     };
   }
 
@@ -872,12 +976,25 @@ export class FeatherFling2DEngine {
     };
 
     const onContextMenu = (e: MouseEvent) => e.preventDefault();
+    const onVisibilityChange = () => {
+      this.tabHidden = document.hidden;
+      if (this.tabHidden) {
+        if (this.rafId) {
+          cancelAnimationFrame(this.rafId);
+          this.rafId = 0;
+        }
+      } else if (!this.disposed && !this.rafId) {
+        this.lastTs = performance.now();
+        this.rafId = requestAnimationFrame(this.loop);
+      }
+    };
 
     this.canvas.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
     this.canvas.addEventListener('contextmenu', onContextMenu);
     window.addEventListener('resize', this.handleResize);
+    document.addEventListener('visibilitychange', onVisibilityChange);
 
     this.cleanupListeners = () => {
       this.canvas.removeEventListener('pointerdown', onPointerDown);
@@ -885,6 +1002,7 @@ export class FeatherFling2DEngine {
       window.removeEventListener('pointerup', onPointerUp);
       this.canvas.removeEventListener('contextmenu', onContextMenu);
       window.removeEventListener('resize', this.handleResize);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }
 
@@ -952,24 +1070,42 @@ export class FeatherFling2DEngine {
       this.accumulator -= fixedSec;
       Matter.Engine.update(this.physics, WORLD_2D.STEP_MS);
 
-      // Flush queued collisions safely AFTER Matter.Engine.update()!
-      if (this.pendingCollisions.length > 0) {
-        const list = this.pendingCollisions;
-        this.pendingCollisions = [];
-        for (const item of list) {
+      // Flush queued collisions safely AFTER Matter.Engine.update() using pooled double buffer!
+      if (this.pendingCollisionCount > 0) {
+        const tmp = this.pendingCollisions;
+        this.pendingCollisions = this.processingCollisions;
+        this.processingCollisions = tmp;
+        this.processingCollisionCount = this.pendingCollisionCount;
+        this.pendingCollisionCount = 0;
+        for (let i = 0; i < this.processingCollisionCount; i++) {
+          const item = this.processingCollisions[i];
           this.processCollision(item.a, item.b, item.speed);
         }
+        this.processingCollisionCount = 0;
       }
     }
 
-    // Off-screen bounds cleanup
-    for (const blk of this.blocks) {
-      if (!blk.destroyed && (blk.body.position.x > 1900 || blk.body.position.x < -300 || blk.body.position.y > 900)) {
+    if (this.hintTimer > 0) {
+      this.hintTimer -= rawDt;
+      if (this.hintTimer <= 0) {
+        this.hintTimer = 0;
+        this.progressHint = '';
+      }
+    }
+
+    // Off-screen bounds cleanup & impact flash timers
+    for (let i = 0; i < this.blocks.length; i++) {
+      const blk = this.blocks[i];
+      if (blk.destroyed) continue;
+      if (blk.flashTimer > 0) blk.flashTimer = Math.max(0, blk.flashTimer - rawDt);
+      if (blk.body.position.x > 1900 || blk.body.position.x < -300 || blk.body.position.y > 900) {
         this.destroyBlock(blk, false);
       }
     }
-    for (const pig of this.pigs) {
+    for (let i = 0; i < this.pigs.length; i++) {
+      const pig = this.pigs[i];
       if (pig.destroyed) continue;
+      if (pig.flashTimer > 0) pig.flashTimer = Math.max(0, pig.flashTimer - rawDt);
       pig.blinkTimer -= rawDt;
       if (pig.blinkTimer <= 0) {
         pig.blinkDuration = 0.14;
@@ -986,12 +1122,22 @@ export class FeatherFling2DEngine {
     if (this.activeBird && this.activeBird.visible) {
       const b = this.activeBird;
       this.trailTimer += simDt;
-      if (this.trailTimer > 0.05 && b.body.speed > 3.2 && this.trailDots.length < 36) {
+      const trailGap = b.abilityUsed && b.type === 'zephyr' ? 0.025 : 0.05;
+      if (this.trailTimer > trailGap && b.body.speed > 3.2 && this.trailDots.length < 44) {
         this.trailTimer = 0;
+        const trailColor =
+          b.type === 'zephyr' && b.abilityUsed
+            ? 'rgba(125,211,252,0.88)'
+            : b.type === 'boulder' && b.abilityUsed
+              ? 'rgba(253,230,138,0.88)'
+              : b.type === 'boomer' && b.autoBoomTimer > 0
+                ? 'rgba(251,146,60,0.85)'
+                : undefined;
         this.trailDots.push({
           x: b.body.position.x,
           y: b.body.position.y,
-          r: 3.5 + (this.trailDots.length % 2) * 2.5,
+          r: (b.type === 'boulder' && b.abilityUsed ? 6 : 3.5) + (this.trailDots.length % 2) * 2.5,
+          color: trailColor,
         });
       }
       if (b.autoBoomTimer > 0 && !b.abilityUsed) {
@@ -1002,18 +1148,22 @@ export class FeatherFling2DEngine {
       }
     }
 
-    // Particles & rings
-    for (let i = this.particles.length - 1; i >= 0; i--) {
-      const p = this.particles[i];
+    // Particles & rings (swap-and-pop removal avoids O(n^2) shifting)
+    const simScale = simDt * 60;
+    const particles = this.particles;
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
       p.life += simDt;
       if (p.life >= p.maxLife) {
-        this.particles.splice(i, 1);
+        const lastIdx = particles.length - 1;
+        if (i !== lastIdx) particles[i] = particles[lastIdx];
+        particles.pop();
         continue;
       }
-      p.vy += p.gravity * (simDt * 60);
-      p.x += p.vx * (simDt * 60);
-      p.y += p.vy * (simDt * 60);
-      p.rot += p.vRot * (simDt * 60);
+      p.vy += p.gravity * simScale;
+      p.x += p.vx * simScale;
+      p.y += p.vy * simScale;
+      p.rot += p.vRot * simScale;
       p.alpha = 1 - p.life / p.maxLife;
       if (p.y > WORLD_2D.GROUND_Y - 4) {
         p.y = WORLD_2D.GROUND_Y - 4;
@@ -1022,30 +1172,36 @@ export class FeatherFling2DEngine {
       }
     }
 
-    for (let i = this.rings.length - 1; i >= 0; i--) {
-      const r = this.rings[i];
-      r.radius += (r.maxRadius - r.radius) * Math.min(1, simDt * 11);
+    const rings = this.rings;
+    const ringLerp = Math.min(1, simDt * 11);
+    for (let i = rings.length - 1; i >= 0; i--) {
+      const r = rings[i];
+      r.radius += (r.maxRadius - r.radius) * ringLerp;
       r.alpha -= simDt * 2.1;
-      if (r.alpha <= 0) this.rings.splice(i, 1);
+      if (r.alpha <= 0) {
+        const lastIdx = rings.length - 1;
+        if (i !== lastIdx) rings[i] = rings[lastIdx];
+        rings.pop();
+      }
     }
 
-    // Floating score popups tracking world positions
-    for (let i = this.popups.length - 1; i >= 0; i--) {
-      const pop = this.popups[i];
+    // Floating score popups tracking world positions (zero object allocation)
+    const popups = this.popups;
+    for (let i = popups.length - 1; i >= 0; i--) {
+      const pop = popups[i];
       pop.age += rawDt;
       if (pop.age > 0.98) {
-        this.popups.splice(i, 1);
+        popups.splice(i, 1);
       } else {
-        const sp = this.worldToScreen(pop.wx, pop.wy);
-        pop.x = sp.x;
-        pop.y = sp.y;
+        pop.x = this.worldToScreenX(pop.wx);
+        pop.y = this.worldToScreenY(pop.wy);
       }
     }
 
     // Win/Lose/Next-bird state transitions
     if (this.phase === 'launched' || this.phase === 'settling') {
       this.settleTimer += rawDt;
-      const pigsAlive = this.pigs.filter((p) => !p.destroyed).length;
+      const pigsAlive = this.countAlivePigs();
       if (pigsAlive === 0 && this.slowMoTimer <= 0.12) {
         this.finishVictory();
         return;
@@ -1059,8 +1215,24 @@ export class FeatherFling2DEngine {
         this.activeBird.body.position.x < -120 ||
         this.activeBird.body.position.y > 760;
 
-      const movingBlocks = this.blocks.some((bl) => !bl.destroyed && bl.body.speed > 0.75);
-      const movingPigs = this.pigs.some((pg) => !pg.destroyed && pg.body.speed > 0.65);
+      let movingBlocks = false;
+      for (let i = 0; i < this.blocks.length; i++) {
+        const bl = this.blocks[i];
+        if (!bl.destroyed && bl.body.speed > 0.75) {
+          movingBlocks = true;
+          break;
+        }
+      }
+      let movingPigs = false;
+      if (!movingBlocks) {
+        for (let i = 0; i < this.pigs.length; i++) {
+          const pg = this.pigs[i];
+          if (!pg.destroyed && pg.body.speed > 0.65) {
+            movingPigs = true;
+            break;
+          }
+        }
+      }
 
       if ((birdSpeed < 0.85 || birdOut) && !movingBlocks && !movingPigs) {
         this.quietTimer += rawDt;
@@ -1085,6 +1257,7 @@ export class FeatherFling2DEngine {
           this.pushHud(true);
         } else {
           this.phase = 'failed';
+          this.spawnBurst(WORLD_2D.SLING_X, WORLD_2D.POUCH_Y - 20, '#94a3b8', 10, 'circle', 3.2);
           soundEngine.playFail();
           this.pushHud(true);
         }
@@ -1099,8 +1272,21 @@ export class FeatherFling2DEngine {
     this.score += this.bonusBirds * 3500;
 
     const [t1, t2, t3] = this.level.starThresholds;
-    this.starsEarned = this.score >= t3 ? 3 : this.score >= t2 ? 2 : this.score >= t1 ? 1 : 1;
+    this.starsEarned = this.score >= t3 ? 3 : this.score >= t2 ? 2 : this.score >= t1 ? 1 : 0;
 
+    // Celebratory particle burst over the cleared fort
+    const cx = 1020;
+    const cy = 360;
+    if (this.starsEarned >= 1) {
+      this.spawnBurst(cx, cy, '#facc15', 18, 'rect', 7.5);
+      this.spawnBurst(cx - 120, cy + 20, '#38bdf8', 12, 'rect', 6.5);
+      this.spawnBurst(cx + 120, cy + 20, '#4ade80', 12, 'rect', 6.5);
+    } else {
+      this.spawnBurst(cx, cy, '#e2e8f0', 14, 'circle', 5.2);
+    }
+
+    const prevBest = this.bestScore;
+    this.isNewBest = this.score > prevBest && this.score > 0;
     const saved = saveLevelProgress(this.level.id, this.starsEarned, this.score);
     this.bestScore = saved[this.level.id]?.bestScore ?? this.score;
     soundEngine.playVictory(this.starsEarned);
@@ -1123,6 +1309,38 @@ export class FeatherFling2DEngine {
     const hue = Math.round(115 - powerRatio * 95);
     let landedX: number | null = null;
 
+    // Extra radial tension arc & pull guide when aiming with webcam hand gestures
+    if (this.aimSource === 'hand') {
+      ctx.save();
+      ctx.strokeStyle = `hsla(${hue}, 95%, 62%, 0.45)`;
+      ctx.lineWidth = 3;
+      ctx.setLineDash([6, 6]);
+      ctx.beginPath();
+      ctx.moveTo(this.pouchX, this.pouchY);
+      ctx.lineTo(WORLD_2D.SLING_X, WORLD_2D.POUCH_Y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.strokeStyle = 'rgba(15, 23, 42, 0.35)';
+      ctx.lineWidth = 8;
+      ctx.beginPath();
+      ctx.arc(WORLD_2D.SLING_X, WORLD_2D.POUCH_Y, 64, Math.PI * 0.65, Math.PI * 1.45);
+      ctx.stroke();
+
+      ctx.strokeStyle = `hsl(${hue}, 95%, 58%)`;
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.arc(
+        WORLD_2D.SLING_X,
+        WORLD_2D.POUCH_Y,
+        64,
+        Math.PI * 0.65,
+        Math.PI * (0.65 + powerRatio * 0.8),
+      );
+      ctx.stroke();
+      ctx.restore();
+    }
+
     for (let step = 1; step <= 98; step++) {
       vx *= drag;
       vy = vy * drag + gStep;
@@ -1136,10 +1354,10 @@ export class FeatherFling2DEngine {
 
       if (step % 4 === 0) {
         const idx = step / 4;
-        const alpha = Math.max(0.2, 0.96 - idx * 0.032);
-        const r = Math.max(3.5, 7.2 - idx * 0.14);
+        const alpha = Math.max(0.24, 0.96 - idx * 0.03);
+        const r = Math.max(3.8, (this.aimSource === 'hand' ? 8.2 : 7.2) - idx * 0.14);
         ctx.fillStyle = `hsla(${hue}, 95%, 65%, ${alpha})`;
-        ctx.strokeStyle = `rgba(15, 23, 42, ${alpha * 0.6})`;
+        ctx.strokeStyle = `rgba(15, 23, 42, ${alpha * 0.65})`;
         ctx.lineWidth = 1.6;
         ctx.beginPath();
         ctx.arc(x, y, r, 0, Math.PI * 2);
@@ -1181,20 +1399,24 @@ export class FeatherFling2DEngine {
     // Mountains, hills, windmill, trees, fence, turf
     drawWorldScenery(ctx, this.level.theme, this.elapsed, this.camX);
 
-    // Queued birds waiting cheerfully behind the slingshot
-    this.birdsQueue.forEach((bt, i) => {
+    // Queued birds waiting cheerfully behind the slingshot with squash & stretch
+    for (let i = 0; i < this.birdsQueue.length; i++) {
+      const bt = this.birdsQueue[i];
       const r = BIRD_META[bt].radius;
       const bx = WORLD_2D.SLING_X - 78 - i * 52;
-      const hop = Math.abs(Math.sin(this.elapsed * 3.2 + i * 1.15)) * 10;
+      const hopPhase = Math.abs(Math.sin(this.elapsed * 3.2 + i * 1.15));
+      const hop = hopPhase * 10;
+      const squash = hopPhase < 0.16 ? 0.14 : -hopPhase * 0.08;
       ctx.save();
       ctx.translate(bx, WORLD_2D.GROUND_Y - r - hop);
       ctx.fillStyle = 'rgba(15,23,42,0.22)';
       ctx.beginPath();
-      ctx.ellipse(0, r + hop + 2, r * 0.72, 5, 0, 0, Math.PI * 2);
+      ctx.ellipse(0, r + hop + 2, r * (0.72 + hopPhase * 0.08), 5, 0, 0, Math.PI * 2);
       ctx.fill();
-      drawBird2D(ctx, bt, this.elapsed);
+      ctx.scale(1 + squash, 1 - squash);
+      drawBird2D(ctx, bt, this.elapsed + i * 0.7);
       ctx.restore();
-    });
+    }
 
     // Trajectory dots behind active structures/bird
     this.drawTrajectory(ctx);
@@ -1206,11 +1428,12 @@ export class FeatherFling2DEngine {
     if (this.loadedBirdType) {
       ctx.save();
       ctx.translate(this.pouchX, this.pouchY);
+      const aimPower = this.isAiming ? this.powerPct / 100 : 0;
       if (this.isAiming) {
         const aimAngle = Math.atan2(this.launchVy, Math.max(0.1, this.launchVx));
         ctx.rotate(aimAngle * 0.55);
       }
-      drawBird2D(ctx, this.loadedBirdType, this.elapsed);
+      drawBird2D(ctx, this.loadedBirdType, this.elapsed, { aimPower });
       ctx.restore();
     }
 
@@ -1218,28 +1441,42 @@ export class FeatherFling2DEngine {
     drawSlingshotFront(ctx, this.pouchX, this.pouchY);
 
     // Destructible blocks
-    for (const blk of this.blocks) {
+    for (let i = 0; i < this.blocks.length; i++) {
+      const blk = this.blocks[i];
       if (blk.destroyed) continue;
       ctx.save();
       ctx.translate(blk.body.position.x, blk.body.position.y);
       ctx.rotate(blk.body.angle);
-      drawBlock2D(ctx, blk.w, blk.h, blk.material, blk.damaged);
+      drawBlock2D(ctx, blk.w, blk.h, blk.material, blk.damageStage, blk.flashTimer, this.elapsed);
       ctx.restore();
     }
 
-    // Pigs
-    for (const pig of this.pigs) {
+    // Pigs react nervously while aiming hard or while a bird is airborne
+    const pigsScared =
+      this.phase === 'launched' || (this.phase === 'aiming' && this.isAiming && this.powerPct > 45);
+    for (let i = 0; i < this.pigs.length; i++) {
+      const pig = this.pigs[i];
       if (pig.destroyed) continue;
       ctx.save();
       ctx.translate(pig.body.position.x, pig.body.position.y);
       ctx.rotate(pig.body.angle);
-      drawPig2D(ctx, pig.type, pig.blinkDuration > 0);
+      drawPig2D(
+        ctx,
+        pig.type,
+        pig.blinkDuration > 0,
+        pig.hp / pig.maxHp,
+        this.elapsed,
+        pigsScared,
+        pig.flashTimer,
+        pig.id * 1.1,
+      );
       ctx.restore();
     }
 
-    // Flight trail puffs
-    for (const dot of this.trailDots) {
-      ctx.fillStyle = 'rgba(255,255,255,0.78)';
+    // Flight trail puffs (tinted by active bird ability)
+    for (let i = 0; i < this.trailDots.length; i++) {
+      const dot = this.trailDots[i];
+      ctx.fillStyle = dot.color ?? 'rgba(255,255,255,0.78)';
       ctx.strokeStyle = 'rgba(15,23,42,0.16)';
       ctx.lineWidth = 1.2;
       ctx.beginPath();
@@ -1250,10 +1487,20 @@ export class FeatherFling2DEngine {
 
     // Active launched bird
     if (this.activeBird && this.activeBird.visible) {
+      const ab = this.activeBird;
       ctx.save();
-      ctx.translate(this.activeBird.body.position.x, this.activeBird.body.position.y);
-      ctx.rotate(this.activeBird.body.angle);
-      drawBird2D(ctx, this.activeBird.type, this.elapsed);
+      ctx.translate(ab.body.position.x, ab.body.position.y);
+      const flightAngle =
+        ab.autoBoomTimer < 0 && ab.body.speed > 2.5
+          ? Math.atan2(ab.body.velocity.y, ab.body.velocity.x)
+          : ab.body.angle;
+      ctx.rotate(flightAngle);
+      drawBird2D(ctx, ab.type, this.elapsed, {
+        flying: true,
+        abilityReady: !ab.abilityUsed && ab.type !== 'ruby',
+        abilityUsed: ab.abilityUsed,
+        fuseUrgent: ab.type === 'boomer' && ab.autoBoomTimer > 0 && !ab.abilityUsed,
+      });
       ctx.restore();
     }
 
@@ -1269,39 +1516,155 @@ export class FeatherFling2DEngine {
       ctx.restore();
     }
 
-    // Debris particles
-    for (const p of this.particles) {
-      ctx.save();
-      ctx.globalAlpha = Math.max(0, p.alpha);
-      ctx.translate(p.x, p.y);
-      ctx.rotate(p.rot);
-      ctx.fillStyle = p.color;
-      if (p.shape === 'circle') {
-        ctx.beginPath();
-        ctx.arc(0, 0, p.size * 0.65, 0, Math.PI * 2);
-        ctx.fill();
-      } else if (p.shape === 'shard') {
-        ctx.beginPath();
-        ctx.moveTo(0, -p.size);
-        ctx.lineTo(p.size * 0.6, p.size * 0.7);
-        ctx.lineTo(-p.size * 0.6, p.size * 0.4);
-        ctx.closePath();
-        ctx.fill();
-      } else {
-        ctx.fillRect(-p.size * 0.6, -p.size * 0.35, p.size * 1.2, p.size * 0.7);
+    // Debris particles (fast path skips save/restore/rotate for circles)
+    const particles = this.particles;
+    if (particles.length > 0) {
+      let lastColor = '';
+      for (let i = 0; i < particles.length; i++) {
+        const p = particles[i];
+        const a = p.alpha > 0 ? p.alpha : 0;
+        ctx.globalAlpha = a;
+        if (p.color !== lastColor) {
+          ctx.fillStyle = p.color;
+          lastColor = p.color;
+        }
+        if (p.shape === 'circle') {
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.size * 0.65, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          ctx.save();
+          ctx.translate(p.x, p.y);
+          ctx.rotate(p.rot);
+          if (p.shape === 'shard') {
+            ctx.beginPath();
+            ctx.moveTo(0, -p.size);
+            ctx.lineTo(p.size * 0.6, p.size * 0.7);
+            ctx.lineTo(-p.size * 0.6, p.size * 0.4);
+            ctx.closePath();
+            ctx.fill();
+          } else {
+            ctx.fillRect(-p.size * 0.6, -p.size * 0.35, p.size * 1.2, p.size * 0.7);
+          }
+          ctx.restore();
+        }
       }
-      ctx.restore();
+      ctx.globalAlpha = 1;
     }
 
     ctx.restore();
   }
 
+  private birdsQueueEquals(prev: BirdType[]): boolean {
+    if (prev.length !== this.birdsQueue.length) return false;
+    for (let i = 0; i < prev.length; i++) {
+      if (prev[i] !== this.birdsQueue[i]) return false;
+    }
+    return true;
+  }
+
+  private popupsEqual(prev: FloatingPopup[]): boolean {
+    if (prev.length !== this.popups.length) return false;
+    for (let i = 0; i < prev.length; i++) {
+      const a = prev[i];
+      const b = this.popups[i];
+      if (
+        a.id !== b.id ||
+        Math.round(a.x) !== Math.round(b.x) ||
+        Math.round(a.y) !== Math.round(b.y)
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   private pushHud(force = false): void {
     const now = performance.now();
     if (!force && now - this.lastHudPush < 55) return;
+
+    const pigsAlive = this.countAlivePigs();
+    const pigsTotal = this.pigs.length;
+    const activeBird =
+      this.phase === 'launched' ? (this.activeBird?.type ?? null) : this.loadedBirdType;
+    const abilityReady =
+      this.phase === 'launched' &&
+      !!this.activeBird &&
+      this.activeBird.visible &&
+      !this.activeBird.abilityUsed &&
+      this.activeBird.type !== 'ruby';
+    const slowMotion = this.slowMoTimer > 0.05;
+    const muted = soundEngine.isMuted();
+
+    const prev = this.lastHudSnapshot;
+    if (
+      prev !== null &&
+      prev.phase === this.phase &&
+      prev.levelId === this.level.id &&
+      prev.levelName === this.level.name &&
+      prev.levelSubtitle === this.level.subtitle &&
+      prev.theme === this.level.theme &&
+      prev.score === this.score &&
+      prev.bestScore === this.bestScore &&
+      prev.pigsAlive === pigsAlive &&
+      prev.pigsTotal === pigsTotal &&
+      prev.activeBird === activeBird &&
+      prev.abilityReady === abilityReady &&
+      prev.isAiming === this.isAiming &&
+      prev.aimSource === this.aimSource &&
+      prev.powerPct === this.powerPct &&
+      prev.pitchDeg === this.pitchDeg &&
+      prev.slowMotion === slowMotion &&
+      prev.starsEarned === this.starsEarned &&
+      prev.bonusBirds === this.bonusBirds &&
+      prev.isNewBest === this.isNewBest &&
+      prev.muted === muted &&
+      prev.progressHint === this.progressHint &&
+      prev.handCursor.x === this.handCursor.x &&
+      prev.handCursor.y === this.handCursor.y &&
+      prev.handCursor.visible === this.handCursor.visible &&
+      prev.handCursor.pinching === this.handCursor.pinching &&
+      this.birdsQueueEquals(prev.birdsRemaining) &&
+      this.popupsEqual(prev.popups)
+    ) {
+      this.lastHudPush = now;
+      return;
+    }
+
     this.lastHudPush = now;
 
-    this.onHudUpdate({
+    const birdsRemaining =
+      prev !== null && this.birdsQueueEquals(prev.birdsRemaining)
+        ? prev.birdsRemaining
+        : this.birdsQueue.slice();
+
+    const popups =
+      prev !== null && this.popupsEqual(prev.popups)
+        ? prev.popups
+        : this.popups.map((p) => ({
+            id: p.id,
+            text: p.text,
+            x: Math.round(p.x),
+            y: Math.round(p.y),
+            color: p.color,
+            scale: p.scale,
+          }));
+
+    const handCursor =
+      prev !== null &&
+      prev.handCursor.x === this.handCursor.x &&
+      prev.handCursor.y === this.handCursor.y &&
+      prev.handCursor.visible === this.handCursor.visible &&
+      prev.handCursor.pinching === this.handCursor.pinching
+        ? prev.handCursor
+        : {
+            x: this.handCursor.x,
+            y: this.handCursor.y,
+            visible: this.handCursor.visible,
+            pinching: this.handCursor.pinching,
+          };
+
+    const snapshot: GameHudSnapshot = {
       phase: this.phase,
       levelId: this.level.id,
       levelName: this.level.name,
@@ -1309,40 +1672,34 @@ export class FeatherFling2DEngine {
       theme: this.level.theme,
       score: this.score,
       bestScore: this.bestScore,
-      pigsAlive: this.pigs.filter((p) => !p.destroyed).length,
-      pigsTotal: this.pigs.length,
-      birdsRemaining: [...this.birdsQueue],
-      activeBird: this.phase === 'launched' ? (this.activeBird?.type ?? null) : this.loadedBirdType,
-      abilityReady:
-        this.phase === 'launched' &&
-        !!this.activeBird &&
-        this.activeBird.visible &&
-        !this.activeBird.abilityUsed &&
-        this.activeBird.type !== 'ruby',
+      pigsAlive,
+      pigsTotal,
+      birdsRemaining,
+      activeBird,
+      abilityReady,
       isAiming: this.isAiming,
       aimSource: this.aimSource,
       powerPct: this.powerPct,
       yawDeg: 0,
       pitchDeg: this.pitchDeg,
-      slowMotion: this.slowMoTimer > 0.05,
+      slowMotion,
       starsEarned: this.starsEarned,
       bonusBirds: this.bonusBirds,
-      handCursor: { ...this.handCursor },
-      popups: this.popups.map((p) => ({
-        id: p.id,
-        text: p.text,
-        x: p.x,
-        y: p.y,
-        color: p.color,
-        scale: p.scale,
-      })),
-      muted: soundEngine.isMuted(),
+      isNewBest: this.isNewBest,
+      handCursor,
+      popups,
+      muted,
       progressHint: this.progressHint,
-    });
+    };
+    this.lastHudSnapshot = snapshot;
+    this.onHudUpdate(snapshot);
   }
 
   private loop = (ts: number): void => {
-    if (this.disposed) return;
+    if (this.disposed || this.tabHidden) {
+      this.rafId = 0;
+      return;
+    }
     this.rafId = requestAnimationFrame(this.loop);
 
     const rawDt = Math.min(0.05, Math.max(0.001, (ts - this.lastTs) / 1000));

@@ -84,6 +84,24 @@ const THEME_PALETTES: Record<ThemeId, ThemePalette> = {
   },
 };
 
+const MOUNTAIN_PEAKS: ReadonlyArray<readonly [number, number, number]> = [
+  [120, 260, 210],
+  [430, 320, 260],
+  [760, 250, 220],
+  [1080, 360, 280],
+  [1420, 290, 240],
+];
+
+const TREE_POSITIONS: readonly number[] = [60, 170, 420, 560, 690, 1340, 1520, 1660];
+const EYE_OFFSETS_BIRD: readonly number[] = [-5, 7];
+const SIDE_SIGNS: readonly number[] = [-1, 1];
+
+let cachedSkyTheme: ThemeId | null = null;
+let cachedSkyH = -1;
+let cachedSkyGrad: CanvasGradient | null = null;
+let cachedDirtTheme: ThemeId | null = null;
+let cachedDirtGrad: CanvasGradient | null = null;
+
 export function drawSkyBackdrop(
   ctx: CanvasRenderingContext2D,
   viewW: number,
@@ -93,11 +111,16 @@ export function drawSkyBackdrop(
   camX: number,
 ): void {
   const pal = THEME_PALETTES[theme];
-  const grad = ctx.createLinearGradient(0, 0, 0, viewH);
-  grad.addColorStop(0, pal.skyTop);
-  grad.addColorStop(0.55, pal.skyMid);
-  grad.addColorStop(1, pal.skyHorizon);
-  ctx.fillStyle = grad;
+  if (cachedSkyTheme !== theme || cachedSkyH !== viewH || !cachedSkyGrad) {
+    const grad = ctx.createLinearGradient(0, 0, 0, viewH);
+    grad.addColorStop(0, pal.skyTop);
+    grad.addColorStop(0.55, pal.skyMid);
+    grad.addColorStop(1, pal.skyHorizon);
+    cachedSkyGrad = grad;
+    cachedSkyTheme = theme;
+    cachedSkyH = viewH;
+  }
+  ctx.fillStyle = cachedSkyGrad;
   ctx.fillRect(0, 0, viewW, viewH);
 
   // Glowing sun
@@ -151,14 +174,11 @@ export function drawWorldScenery(
   // Far mountain peaks (slow parallax)
   const mOff = camX * 0.35;
   ctx.fillStyle = pal.mtnFar;
-  const peaks = [
-    [120, 260, 210],
-    [430, 320, 260],
-    [760, 250, 220],
-    [1080, 360, 280],
-    [1420, 290, 240],
-  ];
-  for (const [px, h, w] of peaks) {
+  for (let i = 0; i < MOUNTAIN_PEAKS.length; i++) {
+    const peak = MOUNTAIN_PEAKS[i];
+    const px = peak[0];
+    const h = peak[1];
+    const w = peak[2];
     const x = px + mOff;
     ctx.beginPath();
     ctx.moveTo(x - w, gY);
@@ -240,9 +260,8 @@ export function drawWorldScenery(
   ctx.fill();
 
   // Stylized background trees
-  const treePositions = [60, 170, 420, 560, 690, 1340, 1520, 1660];
-  for (let i = 0; i < treePositions.length; i++) {
-    const tx = treePositions[i];
+  for (let i = 0; i < TREE_POSITIONS.length; i++) {
+    const tx = TREE_POSITIONS[i];
     const scale = 0.78 + (i % 3) * 0.16;
     ctx.save();
     ctx.translate(tx, gY - 6);
@@ -285,10 +304,14 @@ export function drawWorldScenery(
   }
 
   // Solid layered ground + lush turf lip + wildflowers
-  const dirtGrad = ctx.createLinearGradient(0, gY, 0, gY + 320);
-  dirtGrad.addColorStop(0, pal.dirtTop);
-  dirtGrad.addColorStop(1, pal.dirtDeep);
-  ctx.fillStyle = dirtGrad;
+  if (cachedDirtTheme !== theme || !cachedDirtGrad) {
+    const dirtGrad = ctx.createLinearGradient(0, gY, 0, gY + 320);
+    dirtGrad.addColorStop(0, pal.dirtTop);
+    dirtGrad.addColorStop(1, pal.dirtDeep);
+    cachedDirtGrad = dirtGrad;
+    cachedDirtTheme = theme;
+  }
+  ctx.fillStyle = cachedDirtGrad;
   ctx.fillRect(-500, gY + 12, 2800, 420);
 
   // Subtle pebbles in soil
@@ -450,7 +473,9 @@ export function drawBlock2D(
   w: number,
   h: number,
   material: BlockMaterial,
-  damaged: boolean,
+  damageStage: 0 | 1 | 2,
+  flash = 0,
+  time = 0,
 ): void {
   const hw = w / 2;
   const hh = h / 2;
@@ -458,11 +483,11 @@ export function drawBlock2D(
   ctx.save();
   if (material === 'glass') {
     const grad = ctx.createLinearGradient(-hw, -hh, hw, hh);
-    grad.addColorStop(0, 'rgba(224,247,255,0.88)');
-    grad.addColorStop(0.5, 'rgba(125,211,252,0.68)');
+    grad.addColorStop(0, damageStage === 2 ? 'rgba(240,249,255,0.92)' : 'rgba(224,247,255,0.88)');
+    grad.addColorStop(0.5, damageStage === 2 ? 'rgba(186,230,253,0.8)' : 'rgba(125,211,252,0.68)');
     grad.addColorStop(1, 'rgba(56,189,248,0.84)');
     ctx.fillStyle = grad;
-    ctx.strokeStyle = '#0284c7';
+    ctx.strokeStyle = damageStage === 2 ? '#e0f2fe' : '#0284c7';
     ctx.lineWidth = 2.5;
     ctx.beginPath();
     ctx.roundRect(-hw, -hh, w, h, 3);
@@ -479,8 +504,8 @@ export function drawBlock2D(
     ctx.fill();
   } else if (material === 'stone') {
     const grad = ctx.createLinearGradient(-hw, -hh, hw, hh);
-    grad.addColorStop(0, '#b0bcc7');
-    grad.addColorStop(1, '#778594');
+    grad.addColorStop(0, damageStage === 2 ? '#94a3b8' : '#b0bcc7');
+    grad.addColorStop(1, damageStage === 2 ? '#475569' : '#778594');
     ctx.fillStyle = grad;
     ctx.strokeStyle = '#334155';
     ctx.lineWidth = 2.8;
@@ -494,7 +519,15 @@ export function drawBlock2D(
     ctx.lineWidth = 2;
     ctx.strokeRect(-hw + 4, -hh + 4, Math.max(2, w - 8), Math.max(2, h - 8));
   } else if (material === 'tnt') {
-    ctx.fillStyle = '#dc2626';
+    const pulse = damageStage >= 1 ? 0.5 + 0.5 * Math.sin(time * 22) : 0;
+    if (damageStage >= 1) {
+      ctx.strokeStyle = `rgba(251, 146, 60, ${0.45 + pulse * 0.45})`;
+      ctx.lineWidth = 6 + pulse * 3;
+      ctx.beginPath();
+      ctx.roundRect(-hw - 2, -hh - 2, w + 4, h + 4, 7);
+      ctx.stroke();
+    }
+    ctx.fillStyle = damageStage >= 1 && pulse > 0.5 ? '#ef4444' : '#dc2626';
     ctx.strokeStyle = '#1f2937';
     ctx.lineWidth = 4;
     ctx.beginPath();
@@ -513,22 +546,21 @@ export function drawBlock2D(
 
     // Corner rivets
     ctx.fillStyle = '#fbbf24';
-    for (const [rx, ry] of [
-      [-hw + 6, -hh + 6],
-      [hw - 6, -hh + 6],
-      [-hw + 6, hh - 6],
-      [hw - 6, hh - 6],
-    ]) {
-      ctx.beginPath();
-      ctx.arc(rx, ry, 2.2, 0, Math.PI * 2);
-      ctx.fill();
-    }
+    ctx.beginPath();
+    ctx.arc(-hw + 6, -hh + 6, 2.2, 0, Math.PI * 2);
+    ctx.moveTo(hw - 3.8, -hh + 6);
+    ctx.arc(hw - 6, -hh + 6, 2.2, 0, Math.PI * 2);
+    ctx.moveTo(-hw + 8.2, hh - 6);
+    ctx.arc(-hw + 6, hh - 6, 2.2, 0, Math.PI * 2);
+    ctx.moveTo(hw - 3.8, hh - 6);
+    ctx.arc(hw - 6, hh - 6, 2.2, 0, Math.PI * 2);
+    ctx.fill();
   } else {
     // Warm cedar wood plank
     const grad = ctx.createLinearGradient(-hw, -hh, hw, hh);
-    grad.addColorStop(0, '#dfa05c');
-    grad.addColorStop(0.5, '#c9843e');
-    grad.addColorStop(1, '#ae6c2e');
+    grad.addColorStop(0, damageStage === 2 ? '#c88340' : '#dfa05c');
+    grad.addColorStop(0.5, damageStage === 2 ? '#b06a2c' : '#c9843e');
+    grad.addColorStop(1, damageStage === 2 ? '#8a4d1e' : '#ae6c2e');
     ctx.fillStyle = grad;
     ctx.strokeStyle = '#5c3412';
     ctx.lineWidth = 2.6;
@@ -552,22 +584,26 @@ export function drawBlock2D(
 
     // Corner nail dots
     ctx.fillStyle = '#4a2b12';
-    for (const [nx, ny] of [
-      [-hw + 5, -hh + 5],
-      [hw - 5, -hh + 5],
-      [-hw + 5, hh - 5],
-      [hw - 5, hh - 5],
-    ]) {
-      ctx.beginPath();
-      ctx.arc(nx, ny, 1.8, 0, Math.PI * 2);
-      ctx.fill();
-    }
+    ctx.beginPath();
+    ctx.arc(-hw + 5, -hh + 5, 1.8, 0, Math.PI * 2);
+    ctx.moveTo(hw - 3.2, -hh + 5);
+    ctx.arc(hw - 5, -hh + 5, 1.8, 0, Math.PI * 2);
+    ctx.moveTo(-hw + 6.8, hh - 5);
+    ctx.arc(-hw + 5, hh - 5, 1.8, 0, Math.PI * 2);
+    ctx.moveTo(hw - 3.2, hh - 5);
+    ctx.arc(hw - 5, hh - 5, 1.8, 0, Math.PI * 2);
+    ctx.fill();
   }
 
-  // Damage cracks overlay
-  if (damaged && material !== 'tnt') {
-    ctx.strokeStyle = material === 'glass' ? 'rgba(255,255,255,0.92)' : 'rgba(30,20,12,0.78)';
-    ctx.lineWidth = 2.2;
+  // Progressive 3-stage damage cracks overlay
+  if (damageStage >= 1 && material !== 'tnt') {
+    ctx.strokeStyle =
+      material === 'glass'
+        ? 'rgba(255,255,255,0.95)'
+        : material === 'stone'
+          ? 'rgba(15,23,42,0.82)'
+          : 'rgba(42,22,8,0.82)';
+    ctx.lineWidth = damageStage === 2 ? 2.6 : 2.0;
     ctx.lineCap = 'round';
     ctx.beginPath();
     ctx.moveTo(-hw * 0.4, -hh * 0.8);
@@ -575,16 +611,113 @@ export function drawBlock2D(
     ctx.lineTo(hw * 0.35, hh * 0.55);
     ctx.moveTo(0, -hh * 0.1);
     ctx.lineTo(-hw * 0.45, hh * 0.45);
+    if (damageStage === 2) {
+      ctx.moveTo(hw * 0.55, -hh * 0.65);
+      ctx.lineTo(hw * 0.1, hh * 0.05);
+      ctx.lineTo(hw * 0.65, hh * 0.25);
+      ctx.moveTo(-hw * 0.72, -hh * 0.18);
+      ctx.lineTo(-hw * 0.15, hh * 0.08);
+      ctx.lineTo(-hw * 0.22, hh * 0.78);
+    }
     ctx.stroke();
+
+    if (damageStage === 2 && material !== 'glass') {
+      ctx.fillStyle = 'rgba(15,23,42,0.14)';
+      ctx.beginPath();
+      ctx.moveTo(-hw, hh);
+      ctx.lineTo(-hw + Math.min(12, w * 0.45), hh);
+      ctx.lineTo(-hw, hh - Math.min(12, h * 0.45));
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+
+  // Brief impact white flash
+  if (flash > 0) {
+    ctx.globalAlpha = Math.min(0.65, flash * 6.5);
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.roundRect(-hw, -hh, w, h, 3);
+    ctx.fill();
   }
   ctx.restore();
 }
 
-export function drawBird2D(ctx: CanvasRenderingContext2D, type: BirdType, time = 0): void {
+export interface BirdAnimOpts {
+  aimPower?: number;
+  flying?: boolean;
+  abilityReady?: boolean;
+  abilityUsed?: boolean;
+  fuseUrgent?: boolean;
+}
+
+export function drawBird2D(
+  ctx: CanvasRenderingContext2D,
+  type: BirdType,
+  time = 0,
+  opts?: BirdAnimOpts,
+): void {
   const r = BIRD_META[type].radius;
+  const aimPower = opts?.aimPower ?? 0;
+  const flying = opts?.flying ?? false;
+  const abilityReady = opts?.abilityReady ?? false;
+  const abilityUsed = opts?.abilityUsed ?? false;
+  const fuseUrgent = opts?.fuseUrgent ?? false;
+
   ctx.save();
 
-  // Tail feathers (at -X)
+  // Subtle colored ability-ready aura ring when airborne & untapped
+  if (flying && abilityReady && type !== 'ruby') {
+    const pulse = 0.5 + 0.5 * Math.sin(time * 14);
+    ctx.save();
+    ctx.strokeStyle =
+      type === 'zephyr'
+        ? `rgba(56, 189, 248, ${0.42 + pulse * 0.4})`
+        : type === 'boomer'
+          ? `rgba(251, 146, 60, ${0.5 + pulse * 0.45})`
+          : `rgba(251, 191, 36, ${0.45 + pulse * 0.4})`;
+    ctx.lineWidth = 3 + pulse * 2;
+    ctx.beginPath();
+    ctx.arc(0, 0, r + 9 + pulse * 5, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Distinct post-ability trail flare
+  if (flying && abilityUsed && type === 'zephyr') {
+    ctx.strokeStyle = 'rgba(125, 211, 252, 0.85)';
+    ctx.lineWidth = 3.5;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-r - 8, -9);
+    ctx.lineTo(-r - 28, -14);
+    ctx.moveTo(-r - 10, 0);
+    ctx.lineTo(-r - 36, 0);
+    ctx.moveTo(-r - 8, 9);
+    ctx.lineTo(-r - 28, 14);
+    ctx.stroke();
+  } else if (flying && abilityUsed && type === 'boulder') {
+    ctx.strokeStyle = 'rgba(253, 230, 138, 0.82)';
+    ctx.lineWidth = 4;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.7, -r - 6);
+    ctx.lineTo(-r * 0.7, -r - 26);
+    ctx.moveTo(0, -r - 10);
+    ctx.lineTo(0, -r - 34);
+    ctx.moveTo(r * 0.7, -r - 6);
+    ctx.lineTo(r * 0.7, -r - 26);
+    ctx.stroke();
+  }
+
+  // Subtle pull tension wobble when stretched near max
+  if (aimPower > 0.72) {
+    const jitter = (aimPower - 0.72) * 5;
+    ctx.translate(Math.sin(time * 58) * jitter, Math.cos(time * 64) * jitter * 0.6);
+  }
+
+  // Tail feathers (at -X) with lively flutter
+  const flutter = flying ? Math.sin(time * 28) * 0.16 : aimPower > 0 ? Math.sin(time * 16) * 0.08 : Math.sin(time * 4.5) * 0.05;
   ctx.fillStyle = type === 'boomer' ? '#1e293b' : '#7f1d1d';
   if (type === 'zephyr') ctx.fillStyle = '#0369a1';
   if (type === 'boulder') ctx.fillStyle = '#78350f';
@@ -592,7 +725,7 @@ export function drawBird2D(ctx: CanvasRenderingContext2D, type: BirdType, time =
   ctx.lineWidth = 2;
   for (let i = -1; i <= 1; i++) {
     ctx.save();
-    ctx.rotate(i * 0.28);
+    ctx.rotate(i * 0.28 + flutter);
     ctx.beginPath();
     ctx.roundRect(-r - 12, -3.5, 16, 7, 3);
     ctx.fill();
@@ -609,8 +742,10 @@ export function drawBird2D(ctx: CanvasRenderingContext2D, type: BirdType, time =
     ctx.quadraticCurveTo(4, -r - 12, -4, -r - 16);
     ctx.stroke();
 
-    const pulse = 5 + Math.sin(time * 18) * 2;
-    ctx.fillStyle = '#f97316';
+    const sparkSpeed = fuseUrgent ? 38 : 18;
+    const sparkBase = fuseUrgent ? 8.5 : 5;
+    const pulse = sparkBase + Math.sin(time * sparkSpeed) * (fuseUrgent ? 3 : 2);
+    ctx.fillStyle = fuseUrgent ? '#ef4444' : '#f97316';
     ctx.beginPath();
     ctx.arc(-4, -r - 17, pulse, 0, Math.PI * 2);
     ctx.fill();
@@ -635,11 +770,11 @@ export function drawBird2D(ctx: CanvasRenderingContext2D, type: BirdType, time =
     ctx.strokeStyle = '#0f172a';
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.ellipse(-4, -r - 5, 5, 10, -0.35, 0, Math.PI * 2);
+    ctx.ellipse(-4, -r - 5, 5, 10, -0.35 + flutter * 0.8, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
     ctx.beginPath();
-    ctx.ellipse(4, -r - 2, 4, 8, 0.25, 0, Math.PI * 2);
+    ctx.ellipse(4, -r - 2, 4, 8, 0.25 + flutter * 0.5, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
   }
@@ -666,8 +801,13 @@ export function drawBird2D(ctx: CanvasRenderingContext2D, type: BirdType, time =
       grad.addColorStop(0, '#ff6b6b');
       grad.addColorStop(1, '#c91d2b');
     } else if (type === 'boomer') {
-      grad.addColorStop(0, '#64748b');
-      grad.addColorStop(1, '#1e293b');
+      if (fuseUrgent && Math.sin(time * 32) > 0) {
+        grad.addColorStop(0, '#fb923c');
+        grad.addColorStop(1, '#7f1d1d');
+      } else {
+        grad.addColorStop(0, '#64748b');
+        grad.addColorStop(1, '#1e293b');
+      }
     } else {
       grad.addColorStop(0, '#fbbf24');
       grad.addColorStop(1, '#9a4408');
@@ -697,12 +837,14 @@ export function drawBird2D(ctx: CanvasRenderingContext2D, type: BirdType, time =
   // Eyes facing +X
   const ex = type === 'zephyr' ? 2 : r * 0.28;
   const ey = -r * 0.12;
+  const eyeScale = flying ? 1.12 : 1;
   ctx.fillStyle = '#ffffff';
   ctx.strokeStyle = '#0f172a';
   ctx.lineWidth = 2;
-  for (const ox of [-5, 7]) {
+  for (let i = 0; i < EYE_OFFSETS_BIRD.length; i++) {
+    const ox = EYE_OFFSETS_BIRD[i];
     ctx.beginPath();
-    ctx.arc(ex + ox, ey, r * 0.24, 0, Math.PI * 2);
+    ctx.arc(ex + ox, ey, r * 0.24 * eyeScale, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
     ctx.fillStyle = '#0f172a';
@@ -712,14 +854,15 @@ export function drawBird2D(ctx: CanvasRenderingContext2D, type: BirdType, time =
     ctx.fillStyle = '#ffffff';
   }
 
-  // Determined angled eyebrows
+  // Determined angled eyebrows (lower slightly when straining at high aim power)
+  const browDrop = aimPower * 3;
   ctx.strokeStyle = type === 'boulder' ? '#451a03' : '#0f172a';
   ctx.lineWidth = 4.2;
   ctx.lineCap = 'round';
   ctx.beginPath();
-  ctx.moveTo(ex - 11, ey - 9);
-  ctx.lineTo(ex + 2, ey - 4);
-  ctx.lineTo(ex + 13, ey - 10);
+  ctx.moveTo(ex - 11, ey - 9 + browDrop);
+  ctx.lineTo(ex + 2, ey - 4 + browDrop);
+  ctx.lineTo(ex + 13, ey - 10 + browDrop);
   ctx.stroke();
 
   // Sculpted orange beak pointing right (+X)
@@ -741,15 +884,25 @@ export function drawPig2D(
   ctx: CanvasRenderingContext2D,
   type: PigType,
   blinking: boolean,
+  hpRatio = 1,
+  time = 0,
+  scared = false,
+  flash = 0,
+  phaseOffset = 0,
 ): void {
   const r = PIG_STATS[type].radius;
+  const breath = Math.sin(time * 2.8 + phaseOffset) * 0.03;
+  const hurt = hpRatio < 0.72;
+
   ctx.save();
+  ctx.scale(1 - breath, 1 + breath);
 
   // Perked ears
   ctx.fillStyle = '#6ad449';
   ctx.strokeStyle = '#14532d';
   ctx.lineWidth = 2.4;
-  for (const side of [-1, 1]) {
+  for (let i = 0; i < SIDE_SIGNS.length; i++) {
+    const side = SIDE_SIGNS[i];
     ctx.beginPath();
     ctx.arc(side * r * 0.56, -r * 0.72, r * 0.28, 0, Math.PI * 2);
     ctx.fill();
@@ -773,6 +926,14 @@ export function drawPig2D(
   ctx.fill();
   ctx.stroke();
 
+  // Bruise scuff mark when damaged
+  if (hurt) {
+    ctx.fillStyle = 'rgba(126, 34, 206, 0.24)';
+    ctx.beginPath();
+    ctx.ellipse(r * 0.42, -r * 0.28, r * 0.28, r * 0.18, 0.4, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
   // Guard helmet
   if (type === 'guard') {
     ctx.fillStyle = '#64748b';
@@ -793,9 +954,10 @@ export function drawPig2D(
     ctx.stroke();
   }
 
-  // King crown
+  // King crown with subtle glint
   if (type === 'king') {
-    ctx.fillStyle = '#facc15';
+    const glint = 0.5 + 0.5 * Math.sin(time * 4 + phaseOffset);
+    ctx.fillStyle = glint > 0.7 ? '#fef08a' : '#facc15';
     ctx.strokeStyle = '#854d0e';
     ctx.lineWidth = 2.4;
     ctx.beginPath();
@@ -811,27 +973,39 @@ export function drawPig2D(
     ctx.stroke();
   }
 
-  // Goofy eyes facing -X (toward player slingshot!)
-  for (const ox of [-r * 0.34, r * 0.16]) {
-    const ey = -r * 0.1;
-    if (blinking) {
+  // Expressive eyes facing -X (toward player slingshot!)
+  const ey = -r * 0.1;
+  const eyeRadius = scared ? r * 0.27 : r * 0.22;
+  for (let i = 0; i < 2; i++) {
+    const ox = i === 0 ? -r * 0.34 : r * 0.16;
+    if (blinking && !scared) {
       ctx.strokeStyle = '#14532d';
       ctx.lineWidth = 3;
       ctx.beginPath();
       ctx.moveTo(ox - 5, ey);
       ctx.lineTo(ox + 5, ey);
       ctx.stroke();
+    } else if (hurt && i === 1) {
+      // Squinted bruised eye
+      ctx.strokeStyle = '#14532d';
+      ctx.lineWidth = 2.8;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(ox - 4.5, ey - 3.5);
+      ctx.lineTo(ox + 3.5, ey);
+      ctx.lineTo(ox - 4.5, ey + 3.5);
+      ctx.stroke();
     } else {
       ctx.fillStyle = '#ffffff';
       ctx.strokeStyle = '#14532d';
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.arc(ox, ey, r * 0.22, 0, Math.PI * 2);
+      ctx.arc(ox, ey, eyeRadius, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
       ctx.fillStyle = '#14532d';
       ctx.beginPath();
-      ctx.arc(ox - 2.2, ey + 0.5, r * 0.09, 0, Math.PI * 2);
+      ctx.arc(ox - 2.2, ey + 0.5, scared ? r * 0.075 : r * 0.09, 0, Math.PI * 2);
       ctx.fill();
     }
   }
@@ -847,9 +1021,17 @@ export function drawPig2D(
 
   // Nostrils
   ctx.fillStyle = '#14532d';
-  for (const nx of [-r * 0.26, -r * 0.02]) {
+  ctx.beginPath();
+  ctx.ellipse(-r * 0.26, r * 0.18, r * 0.08, r * 0.11, 0, 0, Math.PI * 2);
+  ctx.moveTo(-r * 0.02 + r * 0.08, r * 0.18);
+  ctx.ellipse(-r * 0.02, r * 0.18, r * 0.08, r * 0.11, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Scared open "O" mouth
+  if (scared && type !== 'king') {
+    ctx.fillStyle = '#14532d';
     ctx.beginPath();
-    ctx.ellipse(nx, r * 0.18, r * 0.08, r * 0.11, 0, 0, Math.PI * 2);
+    ctx.arc(-r * 0.14, r * 0.62, r * 0.13, 0, Math.PI * 2);
     ctx.fill();
   }
 
@@ -859,6 +1041,15 @@ export function drawPig2D(
     ctx.beginPath();
     ctx.ellipse(-r * 0.34, r * 0.48, 12, 5, -0.2, 0, Math.PI * 2);
     ctx.ellipse(r * 0.06, r * 0.48, 12, 5, 0.2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Brief impact flash
+  if (flash > 0) {
+    ctx.globalAlpha = Math.min(0.6, flash * 6);
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
     ctx.fill();
   }
 

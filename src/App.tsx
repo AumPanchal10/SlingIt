@@ -34,6 +34,7 @@ const INITIAL_HUD: GameHudSnapshot = {
   slowMotion: false,
   starsEarned: 0,
   bonusBirds: 0,
+  isNewBest: false,
   handCursor: { x: 0.5, y: 0.5, visible: false, pinching: false },
   popups: [],
   muted: false,
@@ -44,6 +45,7 @@ export default function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<FeatherFling2DEngine | null>(null);
   const trackerRef = useRef<HandTracker | null>(null);
+  const cameraDisabledByUserRef = useRef(false);
 
   const [hud, setHud] = useState<GameHudSnapshot>(INITIAL_HUD);
   const [progress, setProgress] = useState<Record<number, LevelProgress>>(() => loadProgress());
@@ -51,9 +53,10 @@ export default function App() {
   const [camError, setCamError] = useState('');
   const [gesture, setGesture] = useState<GestureKind>('none');
   const [hasHand, setHasHand] = useState(false);
+  const [showOverlay, setShowOverlay] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
-  // Initialize Three.js + cannon-es engine & MediaPipe HandTracker once
+  // Initialize FeatherFling2DEngine (Canvas 2D + Matter.js) & MediaPipe HandTracker once
   useEffect(() => {
     const mount = mountRef.current;
     if (!mount) return;
@@ -121,19 +124,39 @@ export default function App() {
     soundEngine.unlock();
     engineRef.current?.startGame(1);
     // Request webcam permission smoothly on Start press (falls back cleanly to mouse if denied)
-    void trackerRef.current?.start();
+    if (!cameraDisabledByUserRef.current) {
+      void trackerRef.current?.start();
+    }
   }, []);
 
   const handleSelectLevel = useCallback((levelId: number) => {
     soundEngine.unlock();
     engineRef.current?.startGame(levelId);
-    if (trackerRef.current && trackerRef.current.getStatus() === 'idle') {
+    if (
+      !cameraDisabledByUserRef.current &&
+      trackerRef.current &&
+      trackerRef.current.getStatus() === 'idle'
+    ) {
       void trackerRef.current.start();
     }
   }, []);
 
   const handleRetryCamera = useCallback(() => {
+    cameraDisabledByUserRef.current = false;
     void trackerRef.current?.start();
+  }, []);
+
+  const handleDisableCamera = useCallback(() => {
+    cameraDisabledByUserRef.current = true;
+    trackerRef.current?.stop();
+  }, []);
+
+  const handleToggleOverlay = useCallback(() => {
+    setShowOverlay((prev) => {
+      const next = !prev;
+      trackerRef.current?.setShowOverlay(next);
+      return next;
+    });
   }, []);
 
   const handleToggleFullscreen = useCallback(() => {
@@ -154,7 +177,7 @@ export default function App() {
 
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-sky-200 select-none">
-      {/* Isolated WebGL canvas container */}
+      {/* Isolated 2D Canvas container */}
       <div ref={mountRef} className="h-full w-full cursor-grab active:cursor-grabbing" />
 
       {/* Start Menu & Level Select */}
@@ -188,15 +211,19 @@ export default function App() {
             onToggleFullscreen={handleToggleFullscreen}
           />
 
-          {/* Compact bottom-left Webcam Hand Tracking Preview */}
-          <div className="pointer-events-none fixed bottom-4 left-4 z-20">
+          {/* Compact Webcam Hand Tracking Preview (tucked beneath top bar on phones) */}
+          <div className="pointer-events-none fixed top-[4.5rem] left-2.5 sm:top-auto sm:bottom-4 sm:left-4 z-20">
             <WebcamPreview
               status={camStatus}
               errorMessage={camError}
               gesture={gesture}
               hasHand={hasHand}
+              isPulling={hud.isAiming && hud.aimSource === 'hand'}
+              showOverlay={showOverlay}
               onAttach={handleAttachWebcam}
               onRetryCamera={handleRetryCamera}
+              onDisableCamera={handleDisableCamera}
+              onToggleOverlay={handleToggleOverlay}
             />
           </div>
         </>

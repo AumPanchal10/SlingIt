@@ -39,6 +39,7 @@ const BLOCK_FILL: Record<string, { fill: string; stroke: string }> = {
   glass: { fill: '#7dd3fc', stroke: '#0284c7' },
   stone: { fill: '#94a3b8', stroke: '#334155' },
   tnt: { fill: '#dc2626', stroke: '#1f2937' },
+  barrel: { fill: '#b91c1c', stroke: '#1f2937' },
 };
 
 interface LevelPreviewSvgProps {
@@ -99,43 +100,126 @@ export function LevelPreviewSvg({
       <rect x="660" y={gY} width="800" height="90" fill={pal.dirt} />
       <rect x="660" y={gY - 4} width="800" height="14" fill={pal.grass} />
 
-      {/* Floating islands & earth terraces */}
+      {/* Floating islands, terraces, moving lifts & suspended decks */}
       {level.platforms?.map((plat, i) => {
         const left = plat.x - plat.w / 2;
         const bottom = plat.topY + plat.h;
         return (
           <g key={`plat-${i}`}>
-            {plat.kind === 'island' ? (
-              <path
-                d={`M ${left} ${plat.topY + 4} L ${left + plat.w} ${plat.topY + 4} L ${left + plat.w - 10} ${bottom - 6} L ${plat.x} ${bottom + 14} L ${left + 10} ${bottom - 6} Z`}
-                fill={pal.dirt}
-                stroke="#3d2410"
-                strokeWidth="4"
-                strokeLinejoin="round"
-              />
+            {plat.kind === 'suspended' ? (
+              <>
+                <line
+                  x1={left + plat.w * 0.16}
+                  y1={plat.anchorY ?? 120}
+                  x2={left + plat.w * 0.16}
+                  y2={plat.topY}
+                  stroke="#334155"
+                  strokeWidth="4"
+                />
+                <line
+                  x1={left + plat.w * 0.84}
+                  y1={plat.anchorY ?? 120}
+                  x2={left + plat.w * 0.84}
+                  y2={plat.topY}
+                  stroke="#334155"
+                  strokeWidth="4"
+                />
+                <rect
+                  x={left}
+                  y={plat.topY}
+                  width={plat.w}
+                  height={plat.h}
+                  rx="4"
+                  fill="#a16207"
+                  stroke="#291a0d"
+                  strokeWidth="4"
+                />
+              </>
+            ) : plat.kind === 'moving' ? (
+              <>
+                <rect
+                  x={left}
+                  y={plat.topY}
+                  width={plat.w}
+                  height={plat.h}
+                  rx="6"
+                  fill="#475569"
+                  stroke="#0f172a"
+                  strokeWidth="4"
+                />
+                <rect
+                  x={left + 6}
+                  y={plat.topY + 4}
+                  width={plat.w - 12}
+                  height={7}
+                  fill="#f59e0b"
+                />
+              </>
+            ) : plat.kind === 'island' ? (
+              <>
+                <path
+                  d={`M ${left} ${plat.topY + 4} L ${left + plat.w} ${plat.topY + 4} L ${left + plat.w - 10} ${bottom - 6} L ${plat.x} ${bottom + 14} L ${left + 10} ${bottom - 6} Z`}
+                  fill={pal.dirt}
+                  stroke="#3d2410"
+                  strokeWidth="4"
+                  strokeLinejoin="round"
+                />
+                <rect
+                  x={left - 3}
+                  y={plat.topY - 3}
+                  width={plat.w + 6}
+                  height={12}
+                  rx="4"
+                  fill={pal.grass}
+                />
+              </>
             ) : (
-              <rect
-                x={left}
-                y={plat.topY}
-                width={plat.w}
-                height={plat.h}
-                rx="4"
-                fill={pal.dirt}
-                stroke="#3d2410"
-                strokeWidth="4"
-              />
+              <>
+                <rect
+                  x={left}
+                  y={plat.topY}
+                  width={plat.w}
+                  height={plat.h}
+                  rx="4"
+                  fill={pal.dirt}
+                  stroke="#3d2410"
+                  strokeWidth="4"
+                />
+                <rect
+                  x={left - 3}
+                  y={plat.topY - 3}
+                  width={plat.w + 6}
+                  height={12}
+                  rx="4"
+                  fill={pal.grass}
+                />
+              </>
             )}
-            <rect
-              x={left - 3}
-              y={plat.topY - 3}
-              width={plat.w + 6}
-              height={12}
-              rx="4"
-              fill={pal.grass}
-            />
           </g>
         );
       })}
+
+      {/* Special environmental obstacles */}
+      {level.obstacles?.map((ob, i) =>
+        ob.kind === 'bumper' ? (
+          <g key={`obs-${i}`} transform={`translate(${ob.x} ${ob.y})`}>
+            <circle r={ob.r ?? 24} fill="#ec4899" stroke="#ffffff" strokeWidth="5" />
+            <circle r={(ob.r ?? 24) * 0.5} fill="none" stroke="#fef08a" strokeWidth="3" />
+          </g>
+        ) : (
+          <rect
+            key={`obs-${i}`}
+            x={ob.x - (ob.w ?? 24) / 2}
+            y={ob.y - (ob.h ?? 150) / 2}
+            width={ob.w ?? 24}
+            height={ob.h ?? 150}
+            rx="4"
+            fill="#64748b"
+            stroke="#0f172a"
+            strokeWidth="4"
+          />
+        ),
+      )}
 
       {/* Actual blocks from level definition (including triangles & wedges) */}
       {level.blocks.map((blk, i) => {
@@ -185,13 +269,13 @@ export function LevelPreviewSvg({
                   stroke={style.stroke}
                   strokeWidth="4"
                 />
-                {blk.material === 'tnt' && (
+                {(blk.material === 'tnt' || blk.material === 'barrel') && (
                   <rect
                     x={-hw + 4}
                     y={-9}
                     width={blk.w - 8}
                     height={18}
-                    fill="#fef3c7"
+                    fill={blk.material === 'barrel' ? '#facc15' : '#fef3c7'}
                   />
                 )}
               </>

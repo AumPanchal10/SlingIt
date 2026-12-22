@@ -9,18 +9,16 @@ import {
   type PigEntity,
 } from './CollisionSystem';
 import { GameStateManager } from './GameStateManager';
-import { ParticleSystem } from './ParticleSystem';
+import { InputController } from './InputController';
+import { ParticleSystem, type ParticlePoolStats } from './ParticleSystem';
 import { dedupeBirdSquad } from './levels';
+import { Renderer2D } from './SceneRenderer2D';
 import {
-  drawBird2D,
-  drawBlock2D,
-  drawPig2D,
-  drawSkyBackdrop,
-  drawSlingshotBack,
-  drawSlingshotFront,
-  drawTerrainPlatform2D,
-  drawWorldScenery,
-} from './renderer2d';
+  GRAPHICS_CONFIG,
+  SHAKE_MULTIPLIERS,
+  createDefaultSettings,
+  type GameSettings,
+} from './settings';
 import {
   BIRD_META,
   PIG_STATS,
@@ -31,13 +29,25 @@ import {
   type GameHudSnapshot,
   type GamePhase,
   type HandInputState,
+  type ObstacleDef,
   type PigType,
   type PlatformDef,
   type PredictedTarget,
 } from './types';
 
-interface PlatformEntity extends PlatformDef {
+export interface PlatformEntity extends PlatformDef {
   body: Matter.Body;
+  baseX: number;
+  baseTopY: number;
+  curX: number;
+  curTopY: number;
+  detached?: boolean;
+  detachTimer?: number;
+}
+
+export interface ObstacleEntity extends ObstacleDef {
+  body: Matter.Body;
+  bounceTimer: number;
 }
 
 export class FeatherFling2DEngine {
@@ -51,6 +61,8 @@ export class FeatherFling2DEngine {
   private readonly collisions = new CollisionSystem();
   private readonly abilities = new BirdAbilitySystem();
   private readonly state = new GameStateManager();
+  private readonly renderer = new Renderer2D();
+  private readonly input: InputController;
 
   // Matter.js 2D physics
   private physics!: Matter.Engine;
@@ -59,6 +71,7 @@ export class FeatherFling2DEngine {
 
   // Entities
   private platforms: PlatformEntity[] = [];
+  private obstacles: ObstacleEntity[] = [];
   private blocks: BlockEntity[] = [];
   private pigs: PigEntity[] = [];
   private activeBird: ActiveBirdEntity | null = null;
@@ -68,25 +81,9 @@ export class FeatherFling2DEngine {
   private loadedBirdType: BirdType | null = null;
   private nextEntityId = 1;
 
-  // Slingshot aiming
-  private isAiming = false;
-  private aimSource: 'none' | 'mouse' | 'hand' = 'none';
-  private pouchX = WORLD_2D.SLING_X;
-  private pouchY = WORLD_2D.POUCH_Y;
-  private launchVx = 0;
-  private launchVy = 0;
-  private powerPct = 0;
-  private pitchDeg = 0;
-
-  // Mouse & Hand input anchors
-  private mouseDown = false;
-  private mouseStartX = 0;
-  private mouseStartY = 0;
-  private handWasPinching = false;
-  private handGrabX = 0;
-  private handGrabY = 0;
-  private handGrabScale = 0.2;
-  private handCursor = { x: 0.5, y: 0.5, visible: false, pinching: false };
+  // Adaptive frame-time tracking (for automatic particle scaling)
+  private emaFrameMs = 16.6;
+  private adaptiveFactor = 1.0;
 
   // Camera framing (in logical world coords)
   private camX = 760;
@@ -104,12 +101,18 @@ export class FeatherFling2DEngine {
   private birdsTotal = 0;
   private birdsUsed = 0;
   private abilitiesUsed = 0;
+  private blastsTriggered = 0;
+  private currentWindX = 0;
   private currentShotHitPig = false;
   private currentShotHitBlock = false;
   private currentShotHitTnt = false;
   private currentShotAbilityUsed = false;
   private currentShotMaxX = 0;
   private shotFeedback = '';
+  private abilityFeedbackTimer = 0;
+  private abilityCallout = '';
+  private precisionAim = false;
+  private slingRecoil = 0;
 
   // Loop & HUD throttling
   private rafId = 0;
@@ -121,8 +124,7 @@ export class FeatherFling2DEngine {
   private lastHudSnapshot: GameHudSnapshot | null = null;
   private tabHidden = typeof document !== 'undefined' ? document.hidden : false;
   private disposed = false;
-
-  private cleanupListeners: () => void = () => {};
+  private settings: GameSettings = createDefaultSettings();
 
   constructor(container: HTMLElement, onHudUpdate: (snapshot: GameHudSnapshot) => void) {
     this.container = container;
@@ -137,10 +139,27 @@ export class FeatherFling2DEngine {
     this.container.innerHTML = '';
     this.container.appendChild(this.canvas);
 
+    this.input = new InputController({
+      canvas: this.canvas,
+      getPhase: () => this.state.phase,
+      hasLoadedBird: () => this.loadedBirdType !== null,
+      isPrecisionAim: () => this.precisionAim,
+      getViewportWidth: () => this.viewW,
+      screenToWorld: (sx, sy) => this.screenToWorld(sx, sy),
+      onTriggerAbility: () => this.triggerBirdAbility(),
+      onLaunchBird: () => this.launchBird(),
+      onAimResetHint: (msg) => {
+        this.state.setHint(msg);
+        this.pushHud(true);
+      },
+      onResize: this.handleResize,
+      onVisibilityChange: this.handleVisibilityChange,
+    });
+
     this.handleResize();
     this.initPhysics();
     this.loadLevel(1, 'menu');
-    this.bindEvents();
+    this.input.bind();
 
     this.lastTs = performance.now();
     if (!this.tabHidden) {
@@ -157,8 +176,51 @@ export class FeatherFling2DEngine {
   }
 
   private addShake = (amount: number): void => {
-    this.shake = Math.max(this.shake, amount);
+    const mult = this.settings.reducedMotion ? 0 : SHAKE_MULTIPLIERS[this.settings.shakeIntensity];
+    if (mult <= 0) {
+      this.shake = 0;
+      return;
+    }
+    this.shake = Math.max(this.shake, amount * mult);
   };
+
+  public getPerformanceSnapshot(): {
+    emaFrameMs: number;
+    adaptiveFactor: number;
+    dpr: number;
+    blocks: number;
+    pigs: number;
+    pool: ParticlePoolStats;
+    collisions: ReturnType<CollisionSystem['getProfileSnapshot']>;
+    inputBound: boolean;
+  } {
+    return {
+      emaFrameMs: this.emaFrameMs,
+      adaptiveFactor: this.adaptiveFactor,
+      dpr: this.dpr,
+      blocks: this.blocks.length,
+      pigs: this.pigs.length,
+      pool: this.particles.getPoolStats(),
+      collisions: this.collisions.getProfileSnapshot(),
+      inputBound: this.input.isBound(),
+    };
+  }
+
+  public applySettings(settings: GameSettings): void {
+    this.settings = { ...settings };
+    soundEngine.syncSettings(settings);
+    const preset = GRAPHICS_CONFIG[settings.graphicsQuality];
+    this.particles.setMaxParticles(preset.maxParticles);
+    if (settings.graphicsQuality === 'low') {
+      this.adaptiveFactor = 1.0;
+      this.particles.setAdaptiveFactor(1.0);
+    }
+    if (settings.reducedMotion || SHAKE_MULTIPLIERS[settings.shakeIntensity] === 0) {
+      this.shake = 0;
+    }
+    this.handleResize();
+    this.pushHud(true);
+  }
 
   private addHitStop = (duration: number): void => {
     this.hitStopTimer = Math.max(this.hitStopTimer, duration);
@@ -214,8 +276,81 @@ export class FeatherFling2DEngine {
         this.particles.spawnBurst(x, y, color, count, shape, speed),
       spawnRing: (x, y, radius, maxRadius, alpha, color, opts) =>
         this.particles.spawnRing(x, y, radius, maxRadius, alpha, color, opts),
+      spawnStreak: (x, y, angle, color, count, length) =>
+        this.particles.spawnStreak(x, y, angle, color, count, length),
+      onBlast: this.handleBlast,
+      onObstacleHit: this.handleObstacleHit,
       addPopupScore: this.addPopupScore,
     };
+  }
+
+  private handleBlast = (x: number, y: number, radius: number, _isBarrel: boolean): void => {
+    this.blastsTriggered++;
+    // Snap any suspended platforms caught inside the blast radius
+    for (let i = 0; i < this.platforms.length; i++) {
+      const plat = this.platforms[i];
+      if (plat.kind !== 'suspended' || plat.detached) continue;
+      const dist = Math.hypot(plat.body.position.x - x, plat.body.position.y - y);
+      if (dist < radius * 1.15) {
+        this.detachSuspendedPlatform(plat);
+      }
+    }
+  };
+
+  private handleObstacleHit = (
+    obsBody: Matter.Body,
+    kind: 'bumper' | 'iron_pillar',
+    bird: ActiveBirdEntity | null,
+  ): void => {
+    const obs = this.obstacles.find((o) => o.body.id === obsBody.id);
+    if (!obs) return;
+    obs.bounceTimer = 0.28;
+    const ox = obsBody.position.x;
+    const oy = obsBody.position.y;
+    if (kind === 'bumper') {
+      soundEngine.playImpact('glass', 0.85);
+      this.particles.spawnRing(ox, oy, (obs.r ?? 24) * 0.7, (obs.r ?? 24) * 2.4, 0.9, '#f472b6', {
+        lineWidth: 6,
+        growSpeed: 15,
+      });
+      this.particles.spawnBurst(ox, oy, '#fbcfe8', 8, 'circle', 5.4);
+      this.addShake(5);
+      if (bird && bird.visible) {
+        const dx = bird.body.position.x - ox;
+        const dy = bird.body.position.y - oy;
+        const d = Math.max(0.01, Math.hypot(dx, dy));
+        const spd = Math.max(12, bird.body.speed * 1.15);
+        Matter.Body.setVelocity(bird.body, {
+          x: (dx / d) * spd + 1.5,
+          y: (dy / d) * spd - 1.2,
+        });
+      }
+    } else {
+      soundEngine.playImpact('stone', 0.9);
+      this.particles.spawnBurst(
+        bird ? bird.body.position.x : ox,
+        bird ? bird.body.position.y : oy,
+        '#fde047',
+        6,
+        'ember',
+        5.8,
+      );
+      this.addShake(6);
+    }
+  };
+
+  private detachSuspendedPlatform(plat: PlatformEntity): void {
+    if (plat.detached) return;
+    plat.detached = true;
+    plat.detachTimer = 0.6;
+    Matter.Body.setStatic(plat.body, false);
+    Matter.Sleeping.set(plat.body, false);
+    Matter.Body.setVelocity(plat.body, { x: 0, y: 1.5 });
+    this.collisions.wakeAll(this.getCollisionContext());
+    soundEngine.playImpact('wood', 0.9);
+    this.particles.spawnBurst(plat.body.position.x, plat.body.position.y - plat.h * 0.5, '#cbd5e1', 8, 'shard', 4.5);
+    this.addShake(5);
+    this.addPopupScore(300, plat.body.position.x, plat.body.position.y - 36, 'SNAPPED!', '#fde047', 1.12);
   }
 
   private initPhysics(): void {
@@ -260,6 +395,9 @@ export class FeatherFling2DEngine {
     for (const plat of this.platforms) {
       Matter.Composite.remove(this.physics.world, plat.body);
     }
+    for (const obs of this.obstacles) {
+      Matter.Composite.remove(this.physics.world, obs.body);
+    }
     for (const blk of this.blocks) {
       Matter.Composite.remove(this.physics.world, blk.body);
     }
@@ -277,15 +415,18 @@ export class FeatherFling2DEngine {
     }
 
     this.platforms = [];
+    this.obstacles = [];
     this.blocks = [];
     this.pigs = [];
     this.extraBirds = [];
     this.bodyToBlock.clear();
     this.bodyToPig.clear();
     this.collisions.resetQueue();
+    this.collisions.resetCombo();
     this.particles.clear();
     this.shake = 0;
     this.hitStopTimer = 0;
+    this.slingRecoil = 0;
     this.lastShotTrail = [];
     this.predictedTarget = 'none';
   }
@@ -297,6 +438,7 @@ export class FeatherFling2DEngine {
   ): void {
     this.clearLevel();
     const def = this.state.loadLevelState(levelId, targetPhase);
+    soundEngine.setTheme(def.theme);
     if (customBirds && customBirds.length > 0) {
       const sanitized = dedupeBirdSquad(customBirds, def.birds.length);
       this.activeSquadOverride = sanitized.slice();
@@ -310,12 +452,19 @@ export class FeatherFling2DEngine {
     this.birdsTotal = this.birdsQueue.length;
     this.birdsUsed = 0;
     this.abilitiesUsed = 0;
+    this.blastsTriggered = 0;
+    this.currentWindX = def.wind?.forceX ?? 0;
     this.shotFeedback = '';
     this.resetAim();
 
     if (def.platforms) {
       for (const pl of def.platforms) {
         this.spawnPlatform(pl);
+      }
+    }
+    if (def.obstacles) {
+      for (const ob of def.obstacles) {
+        this.spawnObstacle(ob);
       }
     }
     for (const bd of def.blocks) {
@@ -332,11 +481,40 @@ export class FeatherFling2DEngine {
   private spawnPlatform(pl: PlatformDef): void {
     const body = Matter.Bodies.rectangle(pl.x, pl.topY + pl.h / 2, pl.w, pl.h, {
       isStatic: true,
-      friction: 0.85,
-      restitution: 0.2,
-      label: 'ground',
+      density: 0.005,
+      friction: 0.9,
+      restitution: 0.16,
+      label: pl.kind === 'suspended' ? 'platform:suspended' : 'ground',
     });
-    this.platforms.push({ ...pl, body });
+    this.platforms.push({
+      ...pl,
+      body,
+      baseX: pl.x,
+      baseTopY: pl.topY,
+      curX: pl.x,
+      curTopY: pl.topY,
+      detached: false,
+      detachTimer: 0,
+    });
+    Matter.Composite.add(this.physics.world, body);
+  }
+
+  private spawnObstacle(ob: ObstacleDef): void {
+    const body =
+      ob.kind === 'bumper'
+        ? Matter.Bodies.circle(ob.x, ob.y, ob.r ?? 24, {
+            isStatic: true,
+            restitution: 1.18,
+            friction: 0.15,
+            label: 'obstacle:bumper',
+          })
+        : Matter.Bodies.rectangle(ob.x, ob.y, ob.w ?? 24, ob.h ?? 150, {
+            isStatic: true,
+            restitution: 0.55,
+            friction: 0.3,
+            label: 'obstacle:iron_pillar',
+          });
+    this.obstacles.push({ ...ob, body, bounceTimer: 0 });
     Matter.Composite.add(this.physics.world, body);
   }
 
@@ -354,12 +532,14 @@ export class FeatherFling2DEngine {
       glass: 0.0011,
       stone: 0.0042,
       tnt: 0.0016,
+      barrel: 0.0017,
     };
     const hpMap: Record<BlockMaterial, number> = {
       wood: 22,
       glass: 9,
       stone: 46,
       tnt: 7,
+      barrel: 6,
     };
     const areaScale = Math.max(0.85, Math.sqrt((w * h) / 2200));
     const maxHp = hpMap[material] * areaScale;
@@ -431,23 +611,25 @@ export class FeatherFling2DEngine {
 
   private loadNextBird(): void {
     this.loadedBirdType = this.birdsQueue.shift() ?? null;
-    this.pouchX = WORLD_2D.SLING_X;
-    this.pouchY = WORLD_2D.POUCH_Y;
+    this.input.centerPouch();
   }
 
   public startGame(levelId?: number, customBirds?: BirdType[]): void {
     soundEngine.unlock();
     this.loadLevel(levelId ?? this.state.level.id, 'intro', customBirds ?? null);
+    soundEngine.startMusic();
   }
 
   public restartLevel(): void {
     soundEngine.unlock();
     this.loadLevel(this.state.level.id, 'aiming', this.activeSquadOverride);
+    soundEngine.startMusic();
   }
 
   public nextLevel(): void {
     soundEngine.unlock();
     this.loadLevel(this.state.getNextLevelId(), 'intro', null);
+    soundEngine.startMusic();
   }
 
   public openMenu(): void {
@@ -463,55 +645,41 @@ export class FeatherFling2DEngine {
   }
 
   public resetAim(): void {
-    if (this.isAiming) {
-      soundEngine.playCancel();
-    }
-    this.isAiming = false;
-    this.aimSource = 'none';
-    this.mouseDown = false;
-    this.powerPct = 0;
-    this.pitchDeg = 0;
-    this.pouchX = WORLD_2D.SLING_X;
-    this.pouchY = WORLD_2D.POUCH_Y;
-    this.launchVx = 0;
-    this.launchVy = 0;
+    this.input.resetAim();
     this.predictedTarget = 'none';
   }
 
-  private updateLaunchVector(): void {
-    const dx = WORLD_2D.SLING_X - this.pouchX;
-    const dy = WORLD_2D.POUCH_Y - this.pouchY;
-    const pull = Math.hypot(dx, dy);
-    this.powerPct = Math.round(Math.min(100, (pull / WORLD_2D.MAX_PULL) * 100));
-    this.launchVx = dx * WORLD_2D.LAUNCH_SPEED_SCALE;
-    this.launchVy = dy * WORLD_2D.LAUNCH_SPEED_SCALE;
-    this.pitchDeg = Math.round(
-      (Math.atan2(-this.launchVy, Math.max(0.01, this.launchVx)) * 180) / Math.PI,
-    );
+  public togglePrecisionAim(): boolean {
+    this.precisionAim = !this.precisionAim;
+    this.pushHud(true);
+    return this.precisionAim;
   }
 
   private launchBird(): void {
     if (!this.loadedBirdType) return;
-    const pull = Math.hypot(WORLD_2D.SLING_X - this.pouchX, WORLD_2D.POUCH_Y - this.pouchY);
+    const pull = Math.hypot(
+      WORLD_2D.SLING_X - this.input.pouchX,
+      WORLD_2D.POUCH_Y - this.input.pouchY,
+    );
     if (pull < WORLD_2D.MIN_PULL) {
       this.resetAim();
       return;
     }
 
-    this.updateLaunchVector();
+    this.input.updateLaunchVector();
     const type = this.loadedBirdType;
     const meta = BIRD_META[type];
     this.loadedBirdType = null;
     this.particles.clearTrail();
 
-    const body = Matter.Bodies.circle(this.pouchX, this.pouchY, meta.radius, {
+    const body = Matter.Bodies.circle(this.input.pouchX, this.input.pouchY, meta.radius, {
       density: meta.density,
       restitution: 0.42,
       friction: 0.45,
       frictionAir: WORLD_2D.AIR_DRAG,
       label: `bird:${type}`,
     });
-    Matter.Body.setVelocity(body, { x: this.launchVx, y: this.launchVy });
+    Matter.Body.setVelocity(body, { x: this.input.launchVx, y: this.input.launchVy });
     Matter.Composite.add(this.physics.world, body);
 
     this.activeBird = {
@@ -523,6 +691,9 @@ export class FeatherFling2DEngine {
       slamActive: false,
       slamLanded: false,
       redFlareDone: false,
+      launchAnimTimer: 0.34,
+      abilityAnimTimer: 0,
+      impactTimer: 0,
     };
 
     this.birdsUsed++;
@@ -530,16 +701,33 @@ export class FeatherFling2DEngine {
     this.currentShotHitBlock = false;
     this.currentShotHitTnt = false;
     this.currentShotAbilityUsed = false;
-    this.currentShotMaxX = this.pouchX;
+    this.currentShotMaxX = this.input.pouchX;
     this.predictedTarget = 'none';
+    this.abilityFeedbackTimer = 0;
+    this.abilityCallout = '';
+    this.slingRecoil = 1;
+    this.collisions.resetCombo();
 
-    soundEngine.playLaunch(Math.min(1, pull / WORLD_2D.MAX_PULL));
+    const powerRatio = Math.min(1, pull / WORLD_2D.MAX_PULL);
+    soundEngine.playLaunch(powerRatio, type);
+    this.abilities.spawnLaunchFX(
+      type,
+      this.input.pouchX,
+      this.input.pouchY,
+      this.input.launchVx,
+      this.input.launchVy,
+      powerRatio,
+      {
+        spawnBurst: (x, y, color, count, shape, speed) =>
+          this.particles.spawnBurst(x, y, color, count, shape, speed),
+        spawnRing: (x, y, radius, maxRadius, alpha, color, opts) =>
+          this.particles.spawnRing(x, y, radius, maxRadius, alpha, color, opts),
+        spawnStreak: (x, y, angle, color, count, length) =>
+          this.particles.spawnStreak(x, y, angle, color, count, length),
+      },
+    );
 
-    this.pouchX = WORLD_2D.SLING_X;
-    this.pouchY = WORLD_2D.POUCH_Y;
-    this.isAiming = false;
-    this.aimSource = 'none';
-    this.powerPct = 0;
+    this.input.resetAfterLaunch();
     this.state.resetShotTimers();
     this.trailTimer = 0;
     this.state.phase = 'launched';
@@ -651,85 +839,17 @@ export class FeatherFling2DEngine {
       },
       addPopupScore: this.addPopupScore,
     });
-    if (activated) {
+    if (activated && this.activeBird) {
       this.abilitiesUsed++;
       this.currentShotAbilityUsed = true;
+      this.abilityFeedbackTimer = 0.9;
+      this.abilityCallout = this.abilities.getAbilityCallout(this.activeBird.type);
       this.pushHud(true);
     }
   }
 
   public applyHandInput(input: HandInputState): void {
-    this.handCursor = {
-      x: input.cursorX,
-      y: input.cursorY,
-      visible: input.hasHand,
-      pinching: input.gesture === 'pinch',
-    };
-
-    if (!input.hasHand) {
-      if (this.handWasPinching && this.aimSource === 'hand' && this.isAiming) {
-        this.launchBird();
-      }
-      this.handWasPinching = false;
-      return;
-    }
-
-    if (input.openPalmReset && this.state.phase === 'aiming' && this.isAiming) {
-      this.resetAim();
-      this.state.setHint('Aim reset');
-      this.pushHud(true);
-      return;
-    }
-
-    if (this.state.phase === 'launched' && input.gesture === 'pinch' && !this.handWasPinching) {
-      this.triggerBirdAbility();
-      this.handWasPinching = true;
-      return;
-    }
-
-    if (this.state.phase !== 'aiming' || !this.loadedBirdType) {
-      this.handWasPinching = input.gesture === 'pinch';
-      return;
-    }
-
-    const pinching = input.gesture === 'pinch';
-
-    if (pinching && !this.handWasPinching && !this.mouseDown) {
-      this.isAiming = true;
-      this.aimSource = 'hand';
-      this.handGrabX = input.cursorX;
-      this.handGrabY = input.cursorY;
-      this.handGrabScale = input.handScale;
-      soundEngine.playGrab();
-    }
-
-    if (pinching && this.aimSource === 'hand' && this.isAiming) {
-      const dx = (input.cursorX - this.handGrabX) * 440;
-      const dy = (input.cursorY - this.handGrabY) * 380;
-      const depthPull = (this.handGrabScale - input.handScale) * 520;
-
-      let pullX = dx - depthPull;
-      let pullY = dy;
-      const len = Math.hypot(pullX, pullY);
-      if (len > WORLD_2D.MAX_PULL) {
-        pullX = (pullX / len) * WORLD_2D.MAX_PULL;
-        pullY = (pullY / len) * WORLD_2D.MAX_PULL;
-      }
-
-      const tx = Math.min(WORLD_2D.SLING_X - 8, WORLD_2D.SLING_X + pullX);
-      const ty = Math.min(WORLD_2D.GROUND_Y - 26, Math.max(260, WORLD_2D.POUCH_Y + pullY));
-      this.pouchX += (tx - this.pouchX) * 0.35;
-      this.pouchY += (ty - this.pouchY) * 0.35;
-
-      this.updateLaunchVector();
-      soundEngine.playStretch(this.powerPct / 100);
-    }
-
-    if (!pinching && this.handWasPinching && this.aimSource === 'hand' && this.isAiming) {
-      this.launchBird();
-    }
-
-    this.handWasPinching = pinching;
+    this.input.applyHandInput(input);
   }
 
   private worldToScreenX = (wx: number): number => {
@@ -739,13 +859,6 @@ export class FeatherFling2DEngine {
   private worldToScreenY = (wy: number): number => {
     return (wy - this.camY) * this.camZoom + this.viewH * 0.5;
   };
-
-  private worldToScreen(wx: number, wy: number): { x: number; y: number } {
-    return {
-      x: this.worldToScreenX(wx),
-      y: this.worldToScreenY(wy),
-    };
-  }
 
   private screenToWorld(sx: number, sy: number): { x: number; y: number } {
     return {
@@ -757,98 +870,26 @@ export class FeatherFling2DEngine {
   private handleResize = (): void => {
     this.viewW = this.container.clientWidth || window.innerWidth;
     this.viewH = Math.max(1, this.container.clientHeight || window.innerHeight);
-    this.dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dprCap = GRAPHICS_CONFIG[this.settings.graphicsQuality].dprCap;
+    this.dpr = Math.min(window.devicePixelRatio || 1, dprCap);
     this.canvas.width = Math.round(this.viewW * this.dpr);
     this.canvas.height = Math.round(this.viewH * this.dpr);
   };
 
-  private bindEvents(): void {
-    const onPointerDown = (e: PointerEvent) => {
-      if (e.button === 2) {
-        this.resetAim();
-        return;
+  private handleVisibilityChange = (hidden: boolean): void => {
+    this.tabHidden = hidden;
+    if (this.tabHidden) {
+      soundEngine.pauseMusic();
+      if (this.rafId) {
+        cancelAnimationFrame(this.rafId);
+        this.rafId = 0;
       }
-      soundEngine.unlock();
-
-      if (this.state.phase === 'launched') {
-        this.triggerBirdAbility();
-        return;
-      }
-      if (this.state.phase !== 'aiming' || !this.loadedBirdType) return;
-
-      this.mouseDown = true;
-      this.isAiming = true;
-      this.aimSource = 'mouse';
-      this.mouseStartX = e.clientX;
-      this.mouseStartY = e.clientY;
-      soundEngine.playGrab();
-      try {
-        this.canvas.setPointerCapture(e.pointerId);
-      } catch {
-        // Ignore if pointer is not actively tracked (e.g., synthetic pointer events)
-      }
-    };
-
-    const onPointerMove = (e: PointerEvent) => {
-      if (!this.mouseDown || this.aimSource !== 'mouse' || this.state.phase !== 'aiming') return;
-      const wStart = this.screenToWorld(this.mouseStartX, this.mouseStartY);
-      const wCur = this.screenToWorld(e.clientX, e.clientY);
-      let dx = wCur.x - wStart.x;
-      let dy = wCur.y - wStart.y;
-      const len = Math.hypot(dx, dy);
-      if (len > WORLD_2D.MAX_PULL) {
-        dx = (dx / len) * WORLD_2D.MAX_PULL;
-        dy = (dy / len) * WORLD_2D.MAX_PULL;
-      }
-      this.pouchX = Math.min(WORLD_2D.SLING_X - 6, WORLD_2D.SLING_X + dx);
-      this.pouchY = Math.min(WORLD_2D.GROUND_Y - 26, Math.max(250, WORLD_2D.POUCH_Y + dy));
-      this.updateLaunchVector();
-      soundEngine.playStretch(this.powerPct / 100);
-    };
-
-    const onPointerUp = (e: PointerEvent) => {
-      if (!this.mouseDown) return;
-      this.mouseDown = false;
-      try {
-        this.canvas.releasePointerCapture(e.pointerId);
-      } catch {
-        // ignore
-      }
-      if (this.aimSource === 'mouse' && this.isAiming && this.state.phase === 'aiming') {
-        this.launchBird();
-      }
-    };
-
-    const onContextMenu = (e: MouseEvent) => e.preventDefault();
-    const onVisibilityChange = () => {
-      this.tabHidden = document.hidden;
-      if (this.tabHidden) {
-        if (this.rafId) {
-          cancelAnimationFrame(this.rafId);
-          this.rafId = 0;
-        }
-      } else if (!this.disposed && !this.rafId) {
-        this.lastTs = performance.now();
-        this.rafId = requestAnimationFrame(this.loop);
-      }
-    };
-
-    this.canvas.addEventListener('pointerdown', onPointerDown);
-    window.addEventListener('pointermove', onPointerMove);
-    window.addEventListener('pointerup', onPointerUp);
-    this.canvas.addEventListener('contextmenu', onContextMenu);
-    window.addEventListener('resize', this.handleResize);
-    document.addEventListener('visibilitychange', onVisibilityChange);
-
-    this.cleanupListeners = () => {
-      this.canvas.removeEventListener('pointerdown', onPointerDown);
-      window.removeEventListener('pointermove', onPointerMove);
-      window.removeEventListener('pointerup', onPointerUp);
-      this.canvas.removeEventListener('contextmenu', onContextMenu);
-      window.removeEventListener('resize', this.handleResize);
-      document.removeEventListener('visibilitychange', onVisibilityChange);
-    };
-  }
+    } else if (!this.disposed && !this.rafId) {
+      soundEngine.resumeMusic();
+      this.lastTs = performance.now();
+      this.rafId = requestAnimationFrame(this.loop);
+    }
+  };
 
   private updateCamera(rawDt: number): void {
     const baseZoom = Math.min(this.viewW / 1460, this.viewH / 760) * 1.02;
@@ -874,7 +915,7 @@ export class FeatherFling2DEngine {
         this.pushHud(true);
       }
     } else if (this.state.phase === 'aiming') {
-      tx = 760 - (this.isAiming ? (this.powerPct / 100) * 35 : 0);
+      tx = 760 - (this.input.isAiming ? (this.input.powerPct / 100) * 35 : 0);
       ty = 398;
       tz = baseZoom;
     } else if (this.state.phase === 'launched' && this.activeBird) {
@@ -907,15 +948,132 @@ export class FeatherFling2DEngine {
 
   private stepSimulation(simDt: number, rawDt: number): void {
     const fixedSec = WORLD_2D.STEP_MS / 1000;
+    const windCfg = this.state.level.wind;
+    if (windCfg) {
+      this.currentWindX =
+        windCfg.forceX + Math.sin(this.elapsed * (windCfg.gustSpeed ?? 1)) * (windCfg.gustAmp ?? 0);
+    } else {
+      this.currentWindX = 0;
+    }
+
     this.accumulator = Math.min(this.accumulator + simDt, fixedSec * 4);
 
     while (this.accumulator >= fixedSec) {
       this.accumulator -= fixedSec;
+
+      // Update moving platforms smoothly and carry resting bodies with them
+      for (let i = 0; i < this.platforms.length; i++) {
+        const pl = this.platforms[i];
+        if (pl.kind === 'moving' && pl.motion) {
+          const offset =
+            Math.sin(this.elapsed * pl.motion.speed + (pl.motion.phase ?? 0)) * pl.motion.amplitude;
+          const nextX = pl.motion.axis === 'x' ? pl.baseX + offset : pl.baseX;
+          const nextTopY = pl.motion.axis === 'y' ? pl.baseTopY + offset : pl.baseTopY;
+          const dx = nextX - pl.curX;
+          const dy = nextTopY - pl.curTopY;
+          if (Math.abs(dx) > 0.001 || Math.abs(dy) > 0.001) {
+            const halfW = pl.w * 0.5 + 10;
+            const prevTop = pl.curTopY;
+            Matter.Body.setPosition(pl.body, { x: nextX, y: nextTopY + pl.h / 2 });
+            Matter.Body.setVelocity(pl.body, { x: dx, y: dy });
+            pl.curX = nextX;
+            pl.curTopY = nextTopY;
+            pl.x = nextX;
+            pl.topY = nextTopY;
+
+            // Carry blocks & pigs seated on top of the moving deck
+            for (let bIdx = 0; bIdx < this.blocks.length; bIdx++) {
+              const blk = this.blocks[bIdx];
+              if (blk.destroyed) continue;
+              const bx = blk.body.position.x;
+              const bBot = blk.body.position.y + blk.h * 0.5;
+              if (Math.abs(bx - nextX) <= halfW && bBot >= prevTop - 16 && bBot <= prevTop + 26) {
+                Matter.Sleeping.set(blk.body, false);
+                Matter.Body.translate(blk.body, { x: dx, y: dy });
+              }
+            }
+            for (let pIdx = 0; pIdx < this.pigs.length; pIdx++) {
+              const pig = this.pigs[pIdx];
+              if (pig.destroyed) continue;
+              const pr = PIG_STATS[pig.type].radius;
+              const px = pig.body.position.x;
+              const pBot = pig.body.position.y + pr;
+              if (Math.abs(px - nextX) <= halfW && pBot >= prevTop - 16 && pBot <= prevTop + 26) {
+                Matter.Sleeping.set(pig.body, false);
+                Matter.Body.translate(pig.body, { x: dx, y: dy });
+              }
+            }
+          }
+        }
+      }
+
+      // Apply wind force to airborne birds during active flight
+      if (this.currentWindX !== 0 && this.state.phase === 'launched') {
+        if (this.activeBird && this.activeBird.visible) {
+          Matter.Body.applyForce(this.activeBird.body, this.activeBird.body.position, {
+            x: this.currentWindX * this.activeBird.body.mass * 0.35,
+            y: 0,
+          });
+        }
+        for (let i = 0; i < this.extraBirds.length; i++) {
+          const eb = this.extraBirds[i];
+          if (!eb.visible || eb.isEgg) continue;
+          Matter.Body.applyForce(eb.body, eb.body.position, {
+            x: this.currentWindX * eb.body.mass * 0.35,
+            y: 0,
+          });
+        }
+      }
+
       Matter.Engine.update(this.physics, WORLD_2D.STEP_MS);
       this.collisions.flush(this.getCollisionContext());
     }
 
+    // Check if an airborne bird snaps a suspended platform's overhead cable
+    if (this.state.phase === 'launched' && this.activeBird && this.activeBird.visible) {
+      const bx = this.activeBird.body.position.x;
+      const by = this.activeBird.body.position.y;
+      const br = BIRD_META[this.activeBird.type].radius;
+      for (let i = 0; i < this.platforms.length; i++) {
+        const pl = this.platforms[i];
+        if (pl.kind !== 'suspended' || pl.detached) continue;
+        const anchorY = pl.anchorY ?? 40;
+        const nearDeck =
+          Math.abs(bx - pl.body.position.x) <= pl.w * 0.5 + br &&
+          by >= pl.topY - br &&
+          by <= pl.topY + pl.h + br;
+        const nearCableLeft =
+          Math.abs(bx - (pl.x - pl.w * 0.34)) <= br + 6 && by >= anchorY && by <= pl.topY;
+        const nearCableRight =
+          Math.abs(bx - (pl.x + pl.w * 0.34)) <= br + 6 && by >= anchorY && by <= pl.topY;
+        if (nearDeck || nearCableLeft || nearCableRight) {
+          this.detachSuspendedPlatform(pl);
+        }
+      }
+    }
+
+    // Update suspended platform visual positions once detached
+    for (let i = 0; i < this.platforms.length; i++) {
+      const pl = this.platforms[i];
+      if (pl.detached) {
+        pl.x = pl.body.position.x;
+        pl.topY = pl.body.position.y - pl.h * 0.5;
+        if (pl.detachTimer && pl.detachTimer > 0) {
+          pl.detachTimer = Math.max(0, pl.detachTimer - rawDt);
+        }
+      }
+    }
+    for (let i = 0; i < this.obstacles.length; i++) {
+      if (this.obstacles[i].bounceTimer > 0) {
+        this.obstacles[i].bounceTimer = Math.max(0, this.obstacles[i].bounceTimer - rawDt);
+      }
+    }
+
     this.state.tickHint(rawDt);
+    this.collisions.tickCombo(rawDt);
+    if (this.slingRecoil > 0) {
+      this.slingRecoil = Math.max(0, this.slingRecoil - rawDt * 2.8);
+    }
 
     // Off-screen bounds cleanup & impact flash timers
     const colCtx = this.getCollisionContext();
@@ -943,9 +1101,30 @@ export class FeatherFling2DEngine {
       }
     }
 
-    // Airborne trail & Boomer auto-detonate timer
+    if (this.abilityFeedbackTimer > 0) {
+      this.abilityFeedbackTimer = Math.max(0, this.abilityFeedbackTimer - rawDt);
+    }
+
+    // Airborne animation timers, styled trail & special ability updates
     if (this.activeBird && this.activeBird.visible) {
       const b = this.activeBird;
+      if ((b.launchAnimTimer ?? 0) > 0) {
+        b.launchAnimTimer = Math.max(0, (b.launchAnimTimer ?? 0) - rawDt);
+      }
+      if ((b.abilityAnimTimer ?? 0) > 0) {
+        b.abilityAnimTimer = Math.max(0, (b.abilityAnimTimer ?? 0) - rawDt);
+      }
+      if ((b.impactTimer ?? 0) > 0) {
+        b.impactTimer = Math.max(0, (b.impactTimer ?? 0) - rawDt);
+      }
+      this.abilities.tickLoopDive(b, simDt, {
+        spawnStreak: (x, y, angle, color, count, length) =>
+          this.particles.spawnStreak(x, y, angle, color, count, length),
+        spawnRing: (x, y, radius, maxRadius, alpha, color, opts) =>
+          this.particles.spawnRing(x, y, radius, maxRadius, alpha, color, opts),
+        addShake: this.addShake,
+      });
+
       if (b.body.position.x > this.currentShotMaxX) {
         this.currentShotMaxX = b.body.position.x;
       }
@@ -956,14 +1135,24 @@ export class FeatherFling2DEngine {
         const r =
           (b.type === 'terence' && b.abilityUsed ? 6 : 3.5) +
           (this.particles.trailDots.length % 2) * 2.5;
+        const moveAngle = Math.atan2(b.body.velocity.y, b.body.velocity.x);
         this.particles.pushTrailDot(
           b.body.position.x,
           b.body.position.y,
           r,
           this.abilities.getTrailColor(b),
+          this.abilities.getTrailStyle(b),
+          moveAngle,
         );
       }
       this.abilities.tickAutoBoom(b, simDt, () => this.triggerBirdAbility());
+    }
+
+    for (let i = 0; i < this.extraBirds.length; i++) {
+      const eb = this.extraBirds[i];
+      if ((eb.impactTimer ?? 0) > 0) {
+        eb.impactTimer = Math.max(0, (eb.impactTimer ?? 0) - rawDt);
+      }
     }
 
     this.particles.update(simDt, rawDt, this.worldToScreenX, this.worldToScreenY);
@@ -1100,9 +1289,53 @@ export class FeatherFling2DEngine {
     return n;
   }
 
+  private evaluateBonusObjective(bonusBirdsOverride?: number): {
+    label: string;
+    achieved: boolean;
+    reward: number;
+    progressText?: string;
+  } | undefined {
+    const obj = this.state.level.bonusObjective;
+    if (!obj) return undefined;
+    const blocksTotal = this.blocks.length;
+    const blocksDestroyed = this.countDestroyedBlocks();
+    const destructionPct = blocksTotal > 0 ? Math.round((blocksDestroyed / blocksTotal) * 100) : 0;
+    const remaining =
+      bonusBirdsOverride ?? this.birdsQueue.length + (this.loadedBirdType ? 1 : 0);
+
+    let achieved = false;
+    let progressText = '';
+    if (obj.type === 'save_bird') {
+      achieved = remaining >= obj.target;
+      progressText = `${remaining} left`;
+    } else if (obj.type === 'destruction_pct') {
+      achieved = destructionPct >= obj.target;
+      progressText = `${destructionPct}%/${obj.target}%`;
+    } else if (obj.type === 'trigger_blast') {
+      achieved = this.blastsTriggered >= obj.target;
+      progressText = `${this.blastsTriggered}/${obj.target}`;
+    } else if (obj.type === 'use_ability') {
+      achieved = this.abilitiesUsed >= obj.target;
+      progressText = `${this.abilitiesUsed}/${obj.target}`;
+    } else if (obj.type === 'one_shot') {
+      achieved = this.birdsUsed <= 1;
+      progressText = `${this.birdsUsed} used`;
+    }
+
+    return {
+      label: obj.label,
+      achieved,
+      reward: obj.reward,
+      progressText,
+    };
+  }
+
   private finishVictory(): void {
     const bonusBirds = this.birdsQueue.length + (this.loadedBirdType ? 1 : 0);
-    const result = this.state.finishVictory(bonusBirds);
+    const bonusStatus = this.evaluateBonusObjective(bonusBirds);
+    const bonusComplete = Boolean(bonusStatus?.achieved);
+    const bonusReward = bonusComplete ? (bonusStatus?.reward ?? 0) : 0;
+    const result = this.state.finishVictory(bonusBirds, bonusComplete, bonusReward);
     if (result.alreadyVictory) return;
 
     // Celebratory particle burst over the cleared fort
@@ -1120,386 +1353,44 @@ export class FeatherFling2DEngine {
     this.pushHud(true);
   }
 
-  private detectTrajectoryHit(
-    x: number,
-    y: number,
-    birdRadius: number,
-  ): PredictedTarget | null {
-    // 1. Living pigs (circle vs circle)
-    for (let i = 0; i < this.pigs.length; i++) {
-      const pig = this.pigs[i];
-      if (pig.destroyed) continue;
-      const pr = PIG_STATS[pig.type].radius + birdRadius * 0.72;
-      const dx = x - pig.body.position.x;
-      const dy = y - pig.body.position.y;
-      if (dx * dx + dy * dy <= pr * pr) return 'pig';
-    }
-
-    // 2. Undestroyed blocks (rotated local-box check with forgiving bird radius pad)
-    const pad = birdRadius * 0.65;
-    for (let i = 0; i < this.blocks.length; i++) {
-      const blk = this.blocks[i];
-      if (blk.destroyed) continue;
-      const dx = x - blk.body.position.x;
-      const dy = y - blk.body.position.y;
-      const cos = Math.cos(-blk.body.angle);
-      const sin = Math.sin(-blk.body.angle);
-      const lx = dx * cos - dy * sin;
-      const ly = dx * sin + dy * cos;
-      if (Math.abs(lx) <= blk.w * 0.5 + pad && Math.abs(ly) <= blk.h * 0.5 + pad) {
-        return blk.material;
-      }
-    }
-
-    // 3. Static floating islands & earth terraces
-    for (let i = 0; i < this.platforms.length; i++) {
-      const pl = this.platforms[i];
-      if (
-        x >= pl.x - pl.w * 0.5 - pad &&
-        x <= pl.x + pl.w * 0.5 + pad &&
-        y >= pl.topY - pad &&
-        y <= pl.topY + pl.h + pad
-      ) {
-        return 'ground';
-      }
-    }
-
-    if (y >= WORLD_2D.GROUND_Y - Math.max(10, birdRadius * 0.7)) {
-      return 'ground';
-    }
-    return null;
-  }
-
-  private drawTrajectory(ctx: CanvasRenderingContext2D): void {
-    // Subtle previous-shot ghost arc so players can dial in their next shot
-    if (this.state.phase === 'aiming' && this.lastShotTrail.length > 1) {
-      ctx.save();
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.36)';
-      ctx.lineWidth = 2.6;
-      ctx.setLineDash([7, 8]);
-      ctx.beginPath();
-      ctx.moveTo(this.lastShotTrail[0].x, this.lastShotTrail[0].y);
-      for (let i = 1; i < this.lastShotTrail.length; i++) {
-        ctx.lineTo(this.lastShotTrail[i].x, this.lastShotTrail[i].y);
-      }
-      ctx.stroke();
-      ctx.setLineDash([]);
-      const last = this.lastShotTrail[this.lastShotTrail.length - 1];
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.52)';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(last.x, last.y, 7, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    const pull = Math.hypot(WORLD_2D.SLING_X - this.pouchX, WORLD_2D.POUCH_Y - this.pouchY);
-    if (!this.isAiming || pull < WORLD_2D.MIN_PULL) {
-      this.predictedTarget = 'none';
-      return;
-    }
-
-    // Exact discrete Matter.js step prediction so dots match real flight!
-    let x = this.pouchX;
-    let y = this.pouchY;
-    let vx = this.launchVx;
-    let vy = this.launchVy;
-    const gStep = WORLD_2D.GRAVITY_SCALE * WORLD_2D.STEP_MS * WORLD_2D.STEP_MS;
-    const drag = 1 - WORLD_2D.AIR_DRAG;
-    const birdRadius = this.loadedBirdType ? BIRD_META[this.loadedBirdType].radius : 20;
-
-    const powerRatio = Math.min(1, pull / WORLD_2D.MAX_PULL);
-    const hue = Math.round(115 - powerRatio * 95);
-    let impactX: number | null = null;
-    let impactY: number | null = null;
-    let impactKind: PredictedTarget = 'none';
-
-    // Pull-strength arc around slingshot (larger & bolder for webcam controls)
-    ctx.save();
-    const arcRadius = this.aimSource === 'hand' ? 68 : 56;
-    const startA = Math.PI * 0.65;
-    const spanA = Math.PI * 0.8;
-    if (this.aimSource === 'hand') {
-      ctx.strokeStyle = `hsla(${hue}, 95%, 62%, 0.45)`;
-      ctx.lineWidth = 3;
-      ctx.setLineDash([6, 6]);
-      ctx.beginPath();
-      ctx.moveTo(this.pouchX, this.pouchY);
-      ctx.lineTo(WORLD_2D.SLING_X, WORLD_2D.POUCH_Y);
-      ctx.stroke();
-      ctx.setLineDash([]);
-    }
-    ctx.strokeStyle = 'rgba(15, 23, 42, 0.32)';
-    ctx.lineWidth = this.aimSource === 'hand' ? 8 : 6;
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    ctx.arc(WORLD_2D.SLING_X, WORLD_2D.POUCH_Y, arcRadius, startA, startA + spanA);
-    ctx.stroke();
-
-    ctx.strokeStyle = `hsl(${hue}, 95%, 58%)`;
-    ctx.lineWidth = this.aimSource === 'hand' ? 5 : 4;
-    ctx.beginPath();
-    ctx.arc(WORLD_2D.SLING_X, WORLD_2D.POUCH_Y, arcRadius, startA, startA + powerRatio * spanA);
-    ctx.stroke();
-
-    // Subtle 33% / 66% power calibration ticks
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
-    ctx.lineWidth = 1.6;
-    for (const frac of [0.33, 0.66]) {
-      const ta = startA + frac * spanA;
-      ctx.beginPath();
-      ctx.moveTo(
-        WORLD_2D.SLING_X + Math.cos(ta) * (arcRadius - 5),
-        WORLD_2D.POUCH_Y + Math.sin(ta) * (arcRadius - 5),
-      );
-      ctx.lineTo(
-        WORLD_2D.SLING_X + Math.cos(ta) * (arcRadius + 5),
-        WORLD_2D.POUCH_Y + Math.sin(ta) * (arcRadius + 5),
-      );
-      ctx.stroke();
-    }
-    ctx.restore();
-
-    let postImpactDots = 0;
-    for (let step = 1; step <= 112; step++) {
-      vx *= drag;
-      vy = vy * drag + gStep;
-      x += vx;
-      y += vy;
-
-      if (impactKind === 'none') {
-        const hit = this.detectTrajectoryHit(x, y, birdRadius);
-        if (hit !== null) {
-          impactKind = hit;
-          impactX = x;
-          impactY = hit === 'ground' ? WORLD_2D.GROUND_Y : y;
-          if (hit === 'ground') break;
-        }
-      }
-
-      if (step % 4 === 0) {
-        if (impactKind !== 'none') {
-          postImpactDots++;
-          if (postImpactDots > 4) break;
-          ctx.fillStyle = 'rgba(255, 255, 255, 0.28)';
-          ctx.beginPath();
-          ctx.arc(x, y, 3.2, 0, Math.PI * 2);
-          ctx.fill();
-        } else {
-          const idx = step / 4;
-          const alpha = Math.max(0.28, 0.96 - idx * 0.025);
-          const r = Math.max(4, (this.aimSource === 'hand' ? 8.2 : 7.2) - idx * 0.13);
-          ctx.fillStyle = `hsla(${hue}, 95%, 65%, ${alpha})`;
-          ctx.strokeStyle = `rgba(15, 23, 42, ${alpha * 0.65})`;
-          ctx.lineWidth = 1.6;
-          ctx.beginPath();
-          ctx.arc(x, y, r, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.stroke();
-        }
-      }
-    }
-
-    this.predictedTarget = impactKind;
-
-    // Color-coded predicted impact reticle
-    if (impactX !== null && impactY !== null) {
-      const pulse = 1 + Math.sin(this.elapsed * 9) * 0.16;
-      ctx.save();
-      ctx.translate(impactX, impactY);
-      if (impactKind === 'ground') {
-        ctx.scale(pulse, pulse * 0.35);
-        ctx.strokeStyle = `hsl(${hue}, 95%, 62%)`;
-        ctx.lineWidth = 5;
-        ctx.beginPath();
-        ctx.arc(0, 0, 24, 0, Math.PI * 2);
-        ctx.stroke();
-      } else {
-        const targetColor =
-          impactKind === 'pig'
-            ? '#4ade80'
-            : impactKind === 'tnt'
-              ? '#fb923c'
-              : impactKind === 'glass'
-                ? '#7dd3fc'
-                : impactKind === 'stone'
-                  ? '#e2e8f0'
-                  : '#fbbf24';
-        ctx.strokeStyle = targetColor;
-        ctx.lineWidth = impactKind === 'tnt' || impactKind === 'pig' ? 3.5 : 2.8;
-        ctx.beginPath();
-        ctx.arc(0, 0, 18 * pulse, 0, Math.PI * 2);
-        ctx.stroke();
-
-        // Crisp crosshair ticks for direct target hits
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.moveTo(-25, 0);
-        ctx.lineTo(-10, 0);
-        ctx.moveTo(10, 0);
-        ctx.lineTo(25, 0);
-        ctx.moveTo(0, -25);
-        ctx.lineTo(0, -10);
-        ctx.moveTo(0, 10);
-        ctx.lineTo(0, 25);
-        ctx.stroke();
-
-        ctx.fillStyle = targetColor;
-        ctx.beginPath();
-        ctx.arc(0, 0, 4, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      ctx.restore();
-    }
-  }
-
   private render(): void {
-    const ctx = this.ctx;
-    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-
-    drawSkyBackdrop(ctx, this.viewW, this.viewH, this.state.level.theme, this.elapsed, this.camX);
-
-    const sx = this.shake > 0 ? Math.sin(this.elapsed * 62) * this.shake : 0;
-    const sy = this.shake > 0 ? Math.cos(this.elapsed * 71) * this.shake * 0.7 : 0;
-
-    ctx.save();
-    ctx.translate(this.viewW * 0.5 + sx, this.viewH * 0.5 + sy);
-    ctx.scale(this.camZoom, this.camZoom);
-    ctx.translate(-this.camX, -this.camY);
-
-    drawWorldScenery(ctx, this.state.level.theme, this.elapsed, this.camX);
-
-    // Floating islands & stepped earth terraces
-    for (let i = 0; i < this.platforms.length; i++) {
-      const pl = this.platforms[i];
-      ctx.save();
-      ctx.translate(pl.x, pl.topY + pl.h / 2);
-      drawTerrainPlatform2D(ctx, pl.w, pl.h, pl.kind, this.state.level.theme);
-      ctx.restore();
-    }
-
-    // Queued birds waiting behind the slingshot
-    for (let i = 0; i < this.birdsQueue.length; i++) {
-      const bt = this.birdsQueue[i];
-      const r = BIRD_META[bt].radius;
-      const bx = WORLD_2D.SLING_X - 78 - i * 52;
-      const hopPhase = Math.abs(Math.sin(this.elapsed * 3.2 + i * 1.15));
-      const hop = hopPhase * 10;
-      const squash = hopPhase < 0.16 ? 0.14 : -hopPhase * 0.08;
-      ctx.save();
-      ctx.translate(bx, WORLD_2D.GROUND_Y - r - hop);
-      ctx.fillStyle = 'rgba(15,23,42,0.22)';
-      ctx.beginPath();
-      ctx.ellipse(0, r + hop + 2, r * (0.72 + hopPhase * 0.08), 5, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.scale(1 + squash, 1 - squash);
-      drawBird2D(ctx, bt, this.elapsed + i * 0.7);
-      ctx.restore();
-    }
-
-    this.drawTrajectory(ctx);
-    drawSlingshotBack(ctx, this.pouchX, this.pouchY);
-
-    if (this.loadedBirdType) {
-      ctx.save();
-      ctx.translate(this.pouchX, this.pouchY);
-      const aimPower = this.isAiming ? this.powerPct / 100 : 0;
-      if (this.isAiming) {
-        const aimAngle = Math.atan2(this.launchVy, Math.max(0.1, this.launchVx));
-        ctx.rotate(aimAngle * 0.55);
-      }
-      drawBird2D(ctx, this.loadedBirdType, this.elapsed, { aimPower });
-      ctx.restore();
-    }
-
-    drawSlingshotFront(ctx, this.pouchX, this.pouchY);
-
-    for (let i = 0; i < this.blocks.length; i++) {
-      const blk = this.blocks[i];
-      if (blk.destroyed) continue;
-      ctx.save();
-      ctx.translate(blk.body.position.x, blk.body.position.y);
-      ctx.rotate(blk.body.angle);
-      drawBlock2D(
-        ctx,
-        blk.w,
-        blk.h,
-        blk.material,
-        blk.damageStage,
-        blk.flashTimer,
-        this.elapsed,
-        blk.shape ?? 'rect',
-      );
-      ctx.restore();
-    }
-
-    const pigsScared =
-      this.state.phase === 'launched' ||
-      (this.state.phase === 'aiming' && this.isAiming && this.powerPct > 45);
-    for (let i = 0; i < this.pigs.length; i++) {
-      const pig = this.pigs[i];
-      if (pig.destroyed) continue;
-      ctx.save();
-      ctx.translate(pig.body.position.x, pig.body.position.y);
-      ctx.rotate(pig.body.angle);
-      drawPig2D(
-        ctx,
-        pig.type,
-        pig.blinkDuration > 0,
-        pig.hp / pig.maxHp,
-        this.elapsed,
-        pigsScared,
-        pig.flashTimer,
-        pig.id * 1.1,
-      );
-      ctx.restore();
-    }
-
-    this.particles.renderTrail(ctx);
-
-    if (this.activeBird && this.activeBird.visible) {
-      const ab = this.activeBird;
-      ctx.save();
-      ctx.translate(ab.body.position.x, ab.body.position.y);
-      const flightAngle =
-        ab.autoBoomTimer < 0 && ab.body.speed > 2.5
-          ? Math.atan2(ab.body.velocity.y, ab.body.velocity.x)
-          : ab.body.angle;
-      ctx.rotate(flightAngle);
-      drawBird2D(ctx, ab.type, this.elapsed, {
-        flying: true,
-        abilityReady: !ab.abilityUsed && ab.type !== 'red',
-        abilityUsed: ab.abilityUsed,
-        fuseUrgent: ab.type === 'bomb' && ab.autoBoomTimer > 0 && !ab.abilityUsed,
-        inflated: ab.inflated,
-      });
-      ctx.restore();
-    }
-
-    // Extra split birds (The Blues triplets) & Matilda's egg bomb
-    for (let i = 0; i < this.extraBirds.length; i++) {
-      const eb = this.extraBirds[i];
-      if (!eb.visible) continue;
-      ctx.save();
-      ctx.translate(eb.body.position.x, eb.body.position.y);
-      const angle = eb.isEgg
-        ? eb.body.angle
-        : eb.body.speed > 2.2
-          ? Math.atan2(eb.body.velocity.y, eb.body.velocity.x)
-          : eb.body.angle;
-      ctx.rotate(angle);
-      drawBird2D(ctx, eb.type, this.elapsed + i * 0.4, {
-        flying: true,
-        abilityUsed: true,
-        isEgg: eb.isEgg,
-      });
-      ctx.restore();
-    }
-
-    this.particles.renderRings(ctx);
-    this.particles.renderParticles(ctx);
-
-    ctx.restore();
+    this.predictedTarget = this.renderer.render(
+      this.ctx,
+      {
+        dpr: this.dpr,
+        viewW: this.viewW,
+        viewH: this.viewH,
+        camX: this.camX,
+        camY: this.camY,
+        camZoom: this.camZoom,
+        shake: this.shake,
+        elapsed: this.elapsed,
+        phase: this.state.phase,
+        theme: this.state.level.theme,
+        platforms: this.platforms,
+        obstacles: this.obstacles,
+        windX: this.currentWindX,
+        blocks: this.blocks,
+        pigs: this.pigs,
+        birdsQueue: this.birdsQueue,
+        loadedBirdType: this.loadedBirdType,
+        activeBird: this.activeBird,
+        extraBirds: this.extraBirds,
+        isAiming: this.input.isAiming,
+        aimSource: this.input.aimSource,
+        pouchX: this.input.pouchX,
+        pouchY: this.input.pouchY,
+        launchVx: this.input.launchVx,
+        launchVy: this.input.launchVy,
+        powerPct: this.input.powerPct,
+        lastShotTrail: this.lastShotTrail,
+        precisionAim: this.precisionAim,
+        slingRecoil: this.slingRecoil,
+        graphicsQuality: this.settings.graphicsQuality,
+        highContrastAim: this.settings.highContrastAim,
+      },
+      this.particles,
+    );
   }
 
   private birdsQueueEquals(prev: BirdType[]): boolean {
@@ -1525,6 +1416,21 @@ export class FeatherFling2DEngine {
     const blocksTotal = this.blocks.length;
     const blocksDestroyed = this.countDestroyedBlocks();
 
+    const abilityState: 'none' | 'ready' | 'active' | 'used' =
+      this.state.phase !== 'launched' || !this.activeBird || this.activeBird.isEgg
+        ? 'none'
+        : abilityReady
+          ? 'ready'
+          : this.abilityFeedbackTimer > 0
+            ? 'active'
+            : 'used';
+    const abilityFeedbackPct =
+      this.abilityFeedbackTimer > 0 ? Math.round((this.abilityFeedbackTimer / 0.9) * 100) : 0;
+    const comboCount = this.collisions.getComboCount();
+    const windSpeed = Math.round(this.currentWindX * 28000);
+    const bonusObjective = this.evaluateBonusObjective();
+    const curHand = this.input.handCursor;
+
     const prev = this.lastHudSnapshot;
     if (
       prev !== null &&
@@ -1539,10 +1445,13 @@ export class FeatherFling2DEngine {
       prev.pigsTotal === pigsTotal &&
       prev.activeBird === activeBird &&
       prev.abilityReady === abilityReady &&
-      prev.isAiming === this.isAiming &&
-      prev.aimSource === this.aimSource &&
-      prev.powerPct === this.powerPct &&
-      prev.pitchDeg === this.pitchDeg &&
+      prev.abilityState === abilityState &&
+      prev.abilityCallout === this.abilityCallout &&
+      prev.abilityFeedbackPct === abilityFeedbackPct &&
+      prev.isAiming === this.input.isAiming &&
+      prev.aimSource === this.input.aimSource &&
+      prev.powerPct === this.input.powerPct &&
+      prev.pitchDeg === this.input.pitchDeg &&
       prev.slowMotion === slowMotion &&
       prev.starsEarned === this.state.starsEarned &&
       prev.bonusBirds === this.state.bonusBirds &&
@@ -1556,10 +1465,15 @@ export class FeatherFling2DEngine {
       prev.abilitiesUsed === this.abilitiesUsed &&
       prev.predictedTarget === this.predictedTarget &&
       prev.shotFeedback === this.shotFeedback &&
-      prev.handCursor.x === this.handCursor.x &&
-      prev.handCursor.y === this.handCursor.y &&
-      prev.handCursor.visible === this.handCursor.visible &&
-      prev.handCursor.pinching === this.handCursor.pinching &&
+      prev.precisionAim === this.precisionAim &&
+      prev.comboCount === comboCount &&
+      prev.windSpeed === windSpeed &&
+      prev.bonusObjective?.achieved === bonusObjective?.achieved &&
+      prev.bonusObjective?.progressText === bonusObjective?.progressText &&
+      prev.handCursor.x === curHand.x &&
+      prev.handCursor.y === curHand.y &&
+      prev.handCursor.visible === curHand.visible &&
+      prev.handCursor.pinching === curHand.pinching &&
       this.birdsQueueEquals(prev.birdsRemaining) &&
       this.particles.popupsEqual(prev.popups)
     ) {
@@ -1581,16 +1495,16 @@ export class FeatherFling2DEngine {
 
     const handCursor =
       prev !== null &&
-      prev.handCursor.x === this.handCursor.x &&
-      prev.handCursor.y === this.handCursor.y &&
-      prev.handCursor.visible === this.handCursor.visible &&
-      prev.handCursor.pinching === this.handCursor.pinching
+      prev.handCursor.x === curHand.x &&
+      prev.handCursor.y === curHand.y &&
+      prev.handCursor.visible === curHand.visible &&
+      prev.handCursor.pinching === curHand.pinching
         ? prev.handCursor
         : {
-            x: this.handCursor.x,
-            y: this.handCursor.y,
-            visible: this.handCursor.visible,
-            pinching: this.handCursor.pinching,
+            x: curHand.x,
+            y: curHand.y,
+            visible: curHand.visible,
+            pinching: curHand.pinching,
           };
 
     const snapshot: GameHudSnapshot = {
@@ -1606,11 +1520,11 @@ export class FeatherFling2DEngine {
       birdsRemaining,
       activeBird,
       abilityReady,
-      isAiming: this.isAiming,
-      aimSource: this.aimSource,
-      powerPct: this.powerPct,
+      isAiming: this.input.isAiming,
+      aimSource: this.input.aimSource,
+      powerPct: this.input.powerPct,
       yawDeg: 0,
-      pitchDeg: this.pitchDeg,
+      pitchDeg: this.input.pitchDeg,
       slowMotion,
       starsEarned: this.state.starsEarned,
       bonusBirds: this.state.bonusBirds,
@@ -1626,9 +1540,30 @@ export class FeatherFling2DEngine {
       abilitiesUsed: this.abilitiesUsed,
       predictedTarget: this.predictedTarget,
       shotFeedback: this.shotFeedback,
+      abilityState,
+      abilityCallout: this.abilityCallout,
+      abilityFeedbackPct,
+      precisionAim: this.precisionAim,
+      comboCount,
+      difficulty: this.state.level.difficulty,
+      mechanicTag: this.state.level.mechanicTag,
+      isChallenge: this.state.level.isChallenge,
+      windSpeed,
+      bonusObjective,
     };
     this.lastHudSnapshot = snapshot;
     this.onHudUpdate(snapshot);
+  }
+
+  private updateAdaptiveBudget(frameMs: number): void {
+    this.emaFrameMs = this.emaFrameMs * 0.92 + frameMs * 0.08;
+    if (this.emaFrameMs > 24 && this.adaptiveFactor > 0.5) {
+      this.adaptiveFactor = Math.max(0.5, this.adaptiveFactor - 0.02);
+      this.particles.setAdaptiveFactor(this.adaptiveFactor);
+    } else if (this.emaFrameMs < 17.5 && this.adaptiveFactor < 1.0) {
+      this.adaptiveFactor = Math.min(1.0, this.adaptiveFactor + 0.01);
+      this.particles.setAdaptiveFactor(this.adaptiveFactor);
+    }
   }
 
   private loop = (ts: number): void => {
@@ -1638,8 +1573,12 @@ export class FeatherFling2DEngine {
     }
     this.rafId = requestAnimationFrame(this.loop);
 
-    const rawDt = Math.min(0.05, Math.max(0.001, (ts - this.lastTs) / 1000));
+    const deltaMs = ts - this.lastTs;
+    const rawDt = Math.min(0.05, Math.max(0.001, deltaMs / 1000));
     this.lastTs = ts;
+    if (deltaMs > 0 && deltaMs < 120) {
+      this.updateAdaptiveBudget(deltaMs);
+    }
 
     // Brief hit-stop freeze-frame on heavy impacts for tactile punch
     if (this.hitStopTimer > 0) {
@@ -1660,9 +1599,12 @@ export class FeatherFling2DEngine {
 
   public dispose(): void {
     this.disposed = true;
+    soundEngine.stopMusic();
     cancelAnimationFrame(this.rafId);
-    this.cleanupListeners();
+    this.rafId = 0;
+    this.input.dispose();
     this.clearLevel();
+    this.collisions.resetProfile();
     Matter.Engine.clear(this.physics);
   }
 }

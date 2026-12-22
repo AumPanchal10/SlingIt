@@ -253,4 +253,159 @@ describe('CollisionSystem', () => {
 
     Matter.Engine.clear(engine);
   });
+
+  it('tracks collapse combos with escalating score multipliers and emits glass_shard debris', () => {
+    const engine = Matter.Engine.create();
+    const ctx = makeContext(engine.world);
+    const collisions = new CollisionSystem();
+
+    const makeGlass = (id: number, x: number): BlockEntity => {
+      const body = Matter.Bodies.rectangle(x, 400, 30, 30);
+      Matter.Composite.add(engine.world, body);
+      const blk: BlockEntity = {
+        id,
+        material: 'glass',
+        body,
+        w: 30,
+        h: 30,
+        hp: 10,
+        maxHp: 10,
+        damageStage: 0,
+        flashTimer: 0,
+        destroyed: false,
+      };
+      ctx.blocks.push(blk);
+      ctx.bodyToBlock.set(body.id, blk);
+      return blk;
+    };
+
+    const g1 = makeGlass(1, 300);
+    const g2 = makeGlass(2, 340);
+    const g3 = makeGlass(3, 380);
+    const g4 = makeGlass(4, 420);
+
+    collisions.destroyBlock(g1, true, ctx);
+    collisions.destroyBlock(g2, true, ctx);
+    collisions.destroyBlock(g3, true, ctx);
+    collisions.destroyBlock(g4, true, ctx);
+
+    expect(collisions.getComboCount()).toBe(4);
+    expect(ctx.spawnBurst).toHaveBeenCalledWith(300, 400, '#7dd3fc', 8, 'glass_shard', 6.4);
+    // 1st glass = 250 (1x), 4th glass = 500 (2x) with COLLAPSE ×4! popup
+    expect(ctx.addPopupScore).toHaveBeenCalledWith(500, 420, 400, 'COLLAPSE ×4! +500', '#fb923c', 1.18);
+
+    collisions.tickCombo(2.0);
+    expect(collisions.getComboCount()).toBe(0);
+
+    Matter.Engine.clear(engine);
+  });
+
+  it('triggers TNT chain reactions safely with soot plumes and radial blast streaks', () => {
+    const engine = Matter.Engine.create();
+    const ctx = makeContext(engine.world);
+    ctx.spawnStreak = vi.fn();
+    ctx.addHitStop = vi.fn();
+    const collisions = new CollisionSystem();
+
+    const makeTnt = (id: number, x: number): BlockEntity => {
+      const body = Matter.Bodies.rectangle(x, 500, 42, 42);
+      Matter.Composite.add(engine.world, body);
+      const blk: BlockEntity = {
+        id,
+        material: 'tnt',
+        body,
+        w: 42,
+        h: 42,
+        hp: 7,
+        maxHp: 7,
+        damageStage: 0,
+        flashTimer: 0,
+        destroyed: false,
+      };
+      ctx.blocks.push(blk);
+      ctx.bodyToBlock.set(body.id, blk);
+      return blk;
+    };
+
+    const t1 = makeTnt(1, 500);
+    const t2 = makeTnt(2, 560);
+
+    collisions.destroyBlock(t1, true, ctx);
+
+    expect(t1.destroyed).toBe(true);
+    expect(t2.destroyed).toBe(true);
+    expect(ctx.addHitStop).toHaveBeenCalled();
+    expect(ctx.spawnStreak).toHaveBeenCalled();
+    expect(ctx.spawnBurst).toHaveBeenCalledWith(500, 500, '#1e293b', 9, 'dust', 4.8);
+
+    Matter.Engine.clear(engine);
+  });
+
+  it('detonates explosive barrels with wider radius and dispatches onBlast and onObstacleHit hooks', () => {
+    const engine = Matter.Engine.create();
+    const ctx = makeContext(engine.world);
+    ctx.onBlast = vi.fn();
+    ctx.onObstacleHit = vi.fn();
+    const collisions = new CollisionSystem();
+
+    const barrelBody = Matter.Bodies.rectangle(600, 500, 38, 46);
+    Matter.Composite.add(engine.world, barrelBody);
+    const barrel: BlockEntity = {
+      id: 42,
+      material: 'barrel',
+      body: barrelBody,
+      w: 38,
+      h: 46,
+      hp: 6,
+      maxHp: 6,
+      damageStage: 0,
+      flashTimer: 0,
+      destroyed: false,
+    };
+    ctx.blocks.push(barrel);
+    ctx.bodyToBlock.set(barrelBody.id, barrel);
+
+    collisions.destroyBlock(barrel, true, ctx);
+    expect(barrel.destroyed).toBe(true);
+    expect(ctx.onBlast).toHaveBeenCalledWith(600, 500, 215, true);
+    expect(ctx.addPopupScore).toHaveBeenCalledWith(1800, 600, 500, 'BARREL BOOM! +1800', '#f97316', 1.32);
+
+    const birdBody = Matter.Bodies.circle(400, 400, 20);
+    const bumperBody = Matter.Bodies.circle(420, 400, 24, { isStatic: true, label: 'obstacle:bumper' });
+    ctx.activeBird = {
+      type: 'red',
+      body: birdBody,
+      abilityUsed: false,
+      visible: true,
+      autoBoomTimer: -1,
+    };
+    collisions.processCollision(birdBody, bumperBody, 8, ctx);
+    expect(ctx.onObstacleHit).toHaveBeenCalledWith(bumperBody, 'bumper', ctx.activeBird);
+
+    Matter.Engine.clear(engine);
+  });
+
+  it('tracks rolling physics collision flush profiling metrics and supports reset', () => {
+    const engine = Matter.Engine.create();
+    const ctx = makeContext(engine.world);
+    const collisions = new CollisionSystem();
+
+    const bodyA = Matter.Bodies.rectangle(100, 100, 40, 40);
+    const bodyB = Matter.Bodies.rectangle(100, 140, 200, 20, { isStatic: true });
+    Matter.Body.setVelocity(bodyA, { x: 10, y: 0 });
+    collisions.enqueuePairs([{ bodyA, bodyB } as Matter.Pair]);
+    collisions.flush(ctx);
+
+    const prof = collisions.getProfileSnapshot();
+    expect(prof.flushCount).toBe(1);
+    expect(prof.totalProcessed).toBe(1);
+    expect(prof.lastBatchCount).toBe(1);
+    expect(prof.lastFlushMs).toBeGreaterThanOrEqual(0);
+    expect(prof.maxFlushMs).toBeGreaterThanOrEqual(prof.avgFlushMs);
+
+    collisions.resetProfile();
+    expect(collisions.getProfileSnapshot().flushCount).toBe(0);
+    Matter.Engine.clear(engine);
+  });
 });
+

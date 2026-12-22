@@ -1,21 +1,30 @@
 import { useMemo, useState } from 'react';
 import {
   ArrowLeft,
+  Award,
   Camera,
+  Flame,
   Grid2x2,
   Lock,
   Maximize,
   Minimize,
   MousePointerClick,
   Play,
+  Settings,
   Star,
 } from 'lucide-react';
 import { LEVELS, isLevelUnlocked } from '../game/levels';
-import { BIRD_META, type LevelProgress, type ThemeId } from '../game/types';
+import {
+  BIRD_META,
+  type DifficultyTier,
+  type LevelProgress,
+  type ThemeId,
+} from '../game/types';
 import { BirdPortrait } from './CharacterPortraits';
 import { LevelPreviewSvg } from './LevelPreviewSvg';
 
 type ThemeFilter = 'all' | ThemeId;
+type DifficultyFilter = 'all' | DifficultyTier;
 
 const THEME_LABELS: Record<ThemeFilter, string> = {
   all: 'All',
@@ -25,6 +34,21 @@ const THEME_LABELS: Record<ThemeFilter, string> = {
 };
 
 const THEME_FILTERS: ThemeFilter[] = ['all', 'meadow', 'canyon', 'alpine'];
+
+const DIFFICULTY_LABELS: Record<DifficultyFilter, string> = {
+  all: 'All Tiers',
+  easy: 'Easy',
+  intermediate: 'Intermediate',
+  advanced: 'Advanced',
+};
+
+const DIFFICULTY_FILTERS: DifficultyFilter[] = ['all', 'easy', 'intermediate', 'advanced'];
+
+const DIFFICULTY_TEXT: Record<DifficultyTier, string> = {
+  easy: 'text-emerald-300',
+  intermediate: 'text-amber-300',
+  advanced: 'text-rose-300',
+};
 
 const THEME_ACCENT_TEXT: Record<ThemeId, string> = {
   meadow: 'text-emerald-300',
@@ -43,6 +67,7 @@ interface StartMenuProps {
   onCustomizeLevel?: (levelId: number) => void;
   onBackToMenu: () => void;
   onToggleFullscreen: () => void;
+  onOpenSettings?: () => void;
 }
 
 export function StartMenu({
@@ -56,8 +81,10 @@ export function StartMenu({
   onCustomizeLevel,
   onBackToMenu,
   onToggleFullscreen,
+  onOpenSettings,
 }: StartMenuProps) {
   const [themeFilter, setThemeFilter] = useState<ThemeFilter>('all');
+  const [difficultyFilter, setDifficultyFilter] = useState<DifficultyFilter>('all');
 
   const { totalStars, unlockedCount, continueLevelId, hasProgress } = useMemo(() => {
     let stars = 0;
@@ -90,8 +117,13 @@ export function StartMenu({
   }, [progress]);
 
   const filteredLevels = useMemo(
-    () => (themeFilter === 'all' ? LEVELS : LEVELS.filter((l) => l.theme === themeFilter)),
-    [themeFilter],
+    () =>
+      LEVELS.filter(
+        (l) =>
+          (themeFilter === 'all' || l.theme === themeFilter) &&
+          (difficultyFilter === 'all' || l.difficulty === difficultyFilter),
+      ),
+    [themeFilter, difficultyFilter],
   );
 
   const handlePrimaryPlay = () => {
@@ -141,17 +173,30 @@ export function StartMenu({
           </div>
         )}
 
-        <button
-          type="button"
-          onClick={onToggleFullscreen}
-          className="pointer-events-auto flex min-h-[44px] min-w-[44px] items-center justify-center gap-2 rounded-xl bg-slate-950/80 px-3 sm:px-3.5 py-2 text-sm font-semibold text-white border border-white/15 hover:bg-slate-900 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-          aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
-        >
-          {isFullscreen ? <Minimize className="h-4 w-4" /> : <Maximize className="h-4 w-4" />}
-          <span className="hidden sm:inline">
-            {isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
-          </span>
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          {onOpenSettings && (
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              className="pointer-events-auto flex min-h-[44px] min-w-[44px] items-center justify-center gap-2 rounded-xl bg-slate-950/80 px-3 sm:px-3.5 py-2 text-sm font-semibold text-white border border-white/15 hover:bg-slate-900 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              aria-label="Open settings"
+            >
+              <Settings className="h-4 w-4 text-amber-300" />
+              <span className="hidden sm:inline">Settings</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onToggleFullscreen}
+            className="pointer-events-auto flex min-h-[44px] min-w-[44px] items-center justify-center gap-2 rounded-xl bg-slate-950/80 px-3 sm:px-3.5 py-2 text-sm font-semibold text-white border border-white/15 hover:bg-slate-900 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
+          >
+            {isFullscreen ? <Minimize className="h-4 w-4" /> : <Maximize className="h-4 w-4" />}
+            <span className="hidden sm:inline">
+              {isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
+            </span>
+          </button>
+        </div>
       </div>
 
       {mode === 'menu' ? (
@@ -295,30 +340,58 @@ export function StartMenu({
                 </span>
               </div>
 
-              <div
-                role="tablist"
-                aria-label="Filter levels by biome"
-                className="flex items-center gap-1.5 overflow-x-auto pb-0.5 sm:pb-0"
-              >
-                {THEME_FILTERS.map((filter) => {
-                  const active = themeFilter === filter;
-                  return (
-                    <button
-                      key={filter}
-                      type="button"
-                      role="tab"
-                      aria-selected={active}
-                      onClick={() => setThemeFilter(filter)}
-                      className={`min-h-[44px] sm:min-h-[38px] rounded-xl px-3.5 py-1.5 text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                        active
-                          ? 'bg-amber-400 text-slate-950 shadow-sm'
-                          : 'bg-slate-800/80 text-slate-200 hover:bg-slate-700/80 border border-white/10'
-                      }`}
-                    >
-                      {THEME_LABELS[filter]}
-                    </button>
-                  );
-                })}
+              <div className="flex flex-col gap-2 sm:items-end">
+                <div
+                  role="tablist"
+                  aria-label="Filter levels by biome"
+                  className="flex items-center gap-1.5 overflow-x-auto pb-0.5 sm:pb-0"
+                >
+                  {THEME_FILTERS.map((filter) => {
+                    const active = themeFilter === filter;
+                    return (
+                      <button
+                        key={filter}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        onClick={() => setThemeFilter(filter)}
+                        className={`min-h-[40px] sm:min-h-[34px] rounded-xl px-3 py-1 text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                          active
+                            ? 'bg-amber-400 text-slate-950 shadow-sm'
+                            : 'bg-slate-800/80 text-slate-200 hover:bg-slate-700/80 border border-white/10'
+                        }`}
+                      >
+                        {THEME_LABELS[filter]}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div
+                  role="tablist"
+                  aria-label="Filter levels by difficulty"
+                  className="flex items-center gap-1 overflow-x-auto pb-0.5 sm:pb-0"
+                >
+                  {DIFFICULTY_FILTERS.map((filter) => {
+                    const active = difficultyFilter === filter;
+                    return (
+                      <button
+                        key={filter}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        onClick={() => setDifficultyFilter(filter)}
+                        className={`min-h-[32px] rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                          active
+                            ? 'bg-sky-400 text-slate-950 shadow-sm'
+                            : 'bg-slate-900/75 text-slate-300 hover:bg-slate-800 border border-white/10'
+                        }`}
+                      >
+                        {DIFFICULTY_LABELS[filter]}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             </div>
 
@@ -354,6 +427,20 @@ export function StartMenu({
                             unlocked ? 'group-hover:scale-105' : ''
                           }`}
                         />
+                        {lvl.isChallenge && unlocked && (
+                          <div className="absolute top-1.5 left-1.5 flex items-center gap-1 rounded-md bg-rose-950/90 px-1.5 py-0.5 text-[10px] font-bold text-rose-200 border border-rose-400/40">
+                            <Flame className="h-3 w-3 text-rose-300" />
+                            <span>Challenge</span>
+                          </div>
+                        )}
+                        {info?.bonusComplete && unlocked && (
+                          <div
+                            className="absolute top-1.5 right-1.5 flex items-center justify-center rounded-md bg-emerald-950/90 p-1 text-emerald-300 border border-emerald-400/40"
+                            title="Bonus objective complete"
+                          >
+                            <Award className="h-3.5 w-3.5" />
+                          </div>
+                        )}
                         {!unlocked && (
                           <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 bg-slate-950/50">
                             <Lock className="h-5 w-5 text-slate-200" />
@@ -367,9 +454,13 @@ export function StartMenu({
                       {/* Card metadata (unboxed, clean hierarchy) */}
                       <div className="flex flex-1 flex-col justify-between gap-2 p-2.5 sm:p-3">
                         <div className="min-w-0">
-                          <div className="flex items-center justify-between gap-1 text-[11px] font-semibold">
+                          <div className="flex items-center justify-between gap-1 text-[10px] sm:text-[11px] font-semibold">
                             <span className="tabular-nums text-white/90">
-                              Level {lvl.id}
+                              Lv {lvl.id}
+                              <span className="mx-1 text-white/30">·</span>
+                              <span className={unlocked ? DIFFICULTY_TEXT[lvl.difficulty] : 'text-slate-500'}>
+                                {DIFFICULTY_LABELS[lvl.difficulty]}
+                              </span>
                             </span>
                             <span
                               className={
@@ -385,6 +476,9 @@ export function StartMenu({
                             }`}
                           >
                             {lvl.name}
+                          </div>
+                          <div className="mt-0.5 truncate text-[10px] font-medium text-slate-400">
+                            {lvl.mechanicTag}
                           </div>
                         </div>
 
@@ -422,6 +516,11 @@ export function StartMenu({
                     </button>
                   );
                 })}
+                {filteredLevels.length === 0 && (
+                  <div className="col-span-full py-10 text-center text-sm font-medium text-slate-400">
+                    No levels match this biome and difficulty filter.
+                  </div>
+                )}
               </div>
             </div>
           </div>

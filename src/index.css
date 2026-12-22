@@ -361,3 +361,29 @@
   }
 }
 
+[data-reduced-motion="true"] .animate-flock-bob,
+[data-reduced-motion="true"] .animate-spotlight-glow,
+[data-reduced-motion="true"] .animate-slowmo-edge,
+[data-reduced-motion="true"] .animate-confetti,
+[data-reduced-motion="true"] .animate-star-pop,
+[data-reduced-motion="true"] .animate-star-burst,
+[data-reduced-motion="true"] .animate-stat-rise,
+[data-reduced-motion="true"] .animate-modal-in,
+[data-reduced-motion="true"] .animate-fail-shake,
+[data-reduced-motion="true"] .animate-backdrop-in,
+[data-reduced-motion="true"] .animate-float-score,
+[data-reduced-motion="true"] .animate-hint-toast,
+[data-reduced-motion="true"] .animate-showcase-red,
+[data-reduced-motion="true"] .animate-showcase-chuck,
+[data-reduced-motion="true"] .animate-showcase-bomb,
+[data-reduced-motion="true"] .animate-showcase-blues,
+[data-reduced-motion="true"] .animate-showcase-matilda,
+[data-reduced-motion="true"] .animate-showcase-terence,
+[data-reduced-motion="true"] .animate-showcase-hal,
+[data-reduced-motion="true"] .animate-showcase-bubbles,
+[data-reduced-motion="true"] .animate-showcase-stella,
+[data-reduced-motion="true"] .animate-showcase-silver {
+  animation: none !important;
+}
+
+

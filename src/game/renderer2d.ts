@@ -5,7 +5,9 @@ import {
   type BirdType,
   type BlockMaterial,
   type BlockShape,
+  type ObstacleKind,
   type PigType,
+  type PlatformKind,
   type ThemeId,
 } from './types';
 
@@ -359,9 +361,16 @@ export function drawSlingshotBack(
   ctx: CanvasRenderingContext2D,
   pouchX: number,
   pouchY: number,
+  pullRatio = 0,
 ): void {
   const sx = WORLD_2D.SLING_X;
   const gY = WORLD_2D.GROUND_Y;
+  const clampedPull = Math.max(0, Math.min(1, pullRatio));
+  const bandW = 10 - clampedPull * 4.4;
+  const anchorX = sx + 20;
+  const anchorY = WORLD_2D.POUCH_Y - 4;
+  const midX = (anchorX + pouchX) * 0.5;
+  const midY = (anchorY + pouchY) * 0.5 + clampedPull * 5.5;
 
   // Contact shadow mound
   ctx.fillStyle = 'rgba(15, 23, 42, 0.25)';
@@ -391,13 +400,21 @@ export function drawSlingshotBack(
   ctx.fillStyle = '#d4a04a';
   ctx.fillRect(sx + 11, WORLD_2D.POUCH_Y - 8, 18, 8);
 
-  // Back elastic band (behind the bird!)
-  ctx.strokeStyle = '#2b190f';
-  ctx.lineWidth = 8.5;
+  // Back elastic band (thins & curves with tension!)
+  ctx.strokeStyle = clampedPull > 0.72 ? '#451f10' : '#2b190f';
+  ctx.lineWidth = bandW;
   ctx.beginPath();
-  ctx.moveTo(sx + 20, WORLD_2D.POUCH_Y - 4);
-  ctx.lineTo(pouchX, pouchY);
+  ctx.moveTo(anchorX, anchorY);
+  ctx.quadraticCurveTo(midX, midY, pouchX, pouchY);
   ctx.stroke();
+  if (clampedPull > 0.2) {
+    ctx.strokeStyle = `rgba(255, 224, 178, ${0.18 + clampedPull * 0.24})`;
+    ctx.lineWidth = Math.max(1.2, bandW * 0.28);
+    ctx.beginPath();
+    ctx.moveTo(anchorX, anchorY - 1);
+    ctx.quadraticCurveTo(midX, midY - 1.5, pouchX, pouchY - 1);
+    ctx.stroke();
+  }
   ctx.restore();
 }
 
@@ -405,30 +422,57 @@ export function drawSlingshotFront(
   ctx: CanvasRenderingContext2D,
   pouchX: number,
   pouchY: number,
+  pullRatio = 0,
 ): void {
   const sx = WORLD_2D.SLING_X;
   const gY = WORLD_2D.GROUND_Y;
+  const clampedPull = Math.max(0, Math.min(1, pullRatio));
+  const bandW = 10 - clampedPull * 4.4;
+  const anchorX = sx - 18;
+  const anchorY = WORLD_2D.POUCH_Y - 4;
+  const endX = pouchX - 3;
+  const midX = (anchorX + endX) * 0.5;
+  const midY = (anchorY + pouchY) * 0.5 + clampedPull * 5.5;
 
   ctx.save();
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
 
-  // Leather pouch hugging the bird
+  // Leather pouch hugging & stretching slightly around the bird
+  ctx.save();
+  ctx.translate(pouchX - 3, pouchY);
+  if (clampedPull > 0.08) {
+    const tilt = Math.atan2(WORLD_2D.POUCH_Y - pouchY, Math.max(8, WORLD_2D.SLING_X - pouchX));
+    ctx.rotate(tilt * 0.65);
+    ctx.scale(1 - clampedPull * 0.14, 1 + clampedPull * 0.12);
+  }
   ctx.fillStyle = '#5c3317';
   ctx.strokeStyle = '#2d180a';
   ctx.lineWidth = 2.5;
   ctx.beginPath();
-  ctx.roundRect(pouchX - 10, pouchY - 11, 14, 22, 5);
+  ctx.roundRect(-7, -11, 14, 22, 5);
   ctx.fill();
   ctx.stroke();
+  ctx.restore();
 
-  // Front elastic band (over the bird!)
-  ctx.strokeStyle = '#3d2214';
-  ctx.lineWidth = 8.5;
+  // Front elastic band (deforms smoothly & catches rubber sheen under load)
+  ctx.strokeStyle = clampedPull > 0.72 ? '#5c2814' : '#3d2214';
+  ctx.lineWidth = bandW;
   ctx.beginPath();
-  ctx.moveTo(sx - 18, WORLD_2D.POUCH_Y - 4);
-  ctx.lineTo(pouchX - 3, pouchY);
+  ctx.moveTo(anchorX, anchorY);
+  ctx.quadraticCurveTo(midX, midY, endX, pouchY);
   ctx.stroke();
+  if (clampedPull > 0.18) {
+    ctx.strokeStyle =
+      clampedPull > 0.85
+        ? `rgba(254, 202, 202, ${0.26 + clampedPull * 0.25})`
+        : `rgba(255, 228, 196, ${0.2 + clampedPull * 0.26})`;
+    ctx.lineWidth = Math.max(1.2, bandW * 0.28);
+    ctx.beginPath();
+    ctx.moveTo(anchorX, anchorY - 1);
+    ctx.quadraticCurveTo(midX, midY - 1.5, endX, pouchY - 1);
+    ctx.stroke();
+  }
 
   // Stone base collar
   ctx.fillStyle = '#7c8b99';
@@ -481,14 +525,122 @@ export function drawTerrainPlatform2D(
   ctx: CanvasRenderingContext2D,
   w: number,
   h: number,
-  kind: 'island' | 'terrace',
+  kind: PlatformKind,
   theme: ThemeId,
+  opts?: {
+    detached?: boolean;
+    anchorY?: number;
+    topY?: number;
+    time?: number;
+    motionAxis?: 'x' | 'y';
+  },
 ): void {
   const pal = THEME_PALETTES[theme];
   const hw = w / 2;
   const hh = h / 2;
 
   ctx.save();
+  if (kind === 'moving') {
+    // Riveted steel floating lift chassis with amber chevron rails & glowing thrusters
+    const grad = ctx.createLinearGradient(0, -hh, 0, hh);
+    grad.addColorStop(0, '#64748b');
+    grad.addColorStop(1, '#334155');
+    ctx.fillStyle = grad;
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.roundRect(-hw, -hh, w, h, 7);
+    ctx.fill();
+    ctx.stroke();
+
+    // Caution amber trim bar
+    ctx.fillStyle = '#f59e0b';
+    ctx.fillRect(-hw + 8, -hh + 3, w - 16, 6);
+    ctx.fillStyle = 'rgba(15,23,42,0.45)';
+    for (let sx = -hw + 14; sx < hw - 14; sx += 20) {
+      ctx.fillRect(sx, -hh + 3, 8, 6);
+    }
+
+    // Center rivets
+    ctx.fillStyle = '#cbd5e1';
+    for (let rx = -hw + 14; rx <= hw - 14; rx += Math.max(24, w / 4)) {
+      ctx.beginPath();
+      ctx.arc(rx, 4, 2.4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Soft pulsing thruster glows beneath moving platform
+    const pulse = 0.72 + 0.28 * Math.sin((opts?.time ?? 0) * 10);
+    ctx.fillStyle = `rgba(56, 189, 248, ${0.42 * pulse})`;
+    for (const tx of [-hw * 0.58, hw * 0.58]) {
+      ctx.beginPath();
+      ctx.ellipse(tx, hh + 6, 12, 8 * pulse, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = `rgba(224, 242, 254, ${0.7 * pulse})`;
+      ctx.beginPath();
+      ctx.ellipse(tx, hh + 3, 6, 4 * pulse, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = `rgba(56, 189, 248, ${0.42 * pulse})`;
+    }
+    ctx.restore();
+    return;
+  }
+
+  if (kind === 'suspended') {
+    // Timber & iron cargo platform hung by twin steel cables
+    const cableLen =
+      opts?.anchorY !== undefined && opts?.topY !== undefined
+        ? Math.max(20, opts.topY - opts.anchorY)
+        : 220;
+    if (!opts?.detached) {
+      ctx.strokeStyle = '#334155';
+      ctx.lineWidth = 4;
+      for (const cx of [-hw * 0.68, hw * 0.68]) {
+        ctx.beginPath();
+        ctx.moveTo(cx, -hh);
+        ctx.lineTo(cx, -hh - cableLen);
+        ctx.stroke();
+
+        ctx.strokeStyle = 'rgba(226, 232, 240, 0.55)';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.moveTo(cx - 1, -hh);
+        ctx.lineTo(cx - 1, -hh - cableLen);
+        ctx.stroke();
+
+        // Anchor shackle bolt at top of deck
+        ctx.fillStyle = '#f59e0b';
+        ctx.strokeStyle = '#1f2937';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(cx, -hh + 1, 5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.strokeStyle = '#334155';
+        ctx.lineWidth = 4;
+      }
+    }
+
+    const grad = ctx.createLinearGradient(0, -hh, 0, hh);
+    grad.addColorStop(0, '#c08446');
+    grad.addColorStop(1, '#78481d');
+    ctx.fillStyle = grad;
+    ctx.strokeStyle = '#291a0d';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.roundRect(-hw, -hh, w, h, 4);
+    ctx.fill();
+    ctx.stroke();
+
+    // Metal corner brackets
+    ctx.fillStyle = '#475569';
+    ctx.fillRect(-hw + 1, -hh + 1, 10, h - 2);
+    ctx.fillRect(hw - 11, -hh + 1, 10, h - 2);
+
+    ctx.restore();
+    return;
+  }
+
   if (kind === 'island') {
     const grad = ctx.createLinearGradient(0, -hh, 0, hh + 18);
     grad.addColorStop(0, pal.dirtTop);
@@ -575,6 +727,103 @@ export function drawTerrainPlatform2D(
     ctx.lineTo(gx + 4, -hh - 10);
     ctx.lineTo(gx + 8, -hh - 2);
     ctx.fill();
+  }
+  ctx.restore();
+}
+
+export function drawObstacle2D(
+  ctx: CanvasRenderingContext2D,
+  kind: ObstacleKind,
+  opts: { r?: number; w?: number; h?: number; bounceTimer?: number },
+): void {
+  ctx.save();
+  if (kind === 'bumper') {
+    const r = opts.r ?? 24;
+    const bounce = opts.bounceTimer && opts.bounceTimer > 0 ? Math.sin(opts.bounceTimer * 28) * 0.22 : 0;
+    ctx.scale(1 + bounce, 1 - bounce);
+
+    ctx.fillStyle = 'rgba(15,23,42,0.28)';
+    ctx.beginPath();
+    ctx.arc(0, 4, r + 2, 0, Math.PI * 2);
+    ctx.fill();
+
+    const grad = ctx.createRadialGradient(-r * 0.28, -r * 0.28, r * 0.15, 0, 0, r);
+    grad.addColorStop(0, '#fbcfe8');
+    grad.addColorStop(0.55, '#ec4899');
+    grad.addColorStop(1, '#9d174d');
+    ctx.fillStyle = grad;
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.strokeStyle = '#831843';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(0, 0, r + 2, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Inner bouncy star ring
+    ctx.strokeStyle = '#fef08a';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.52, 0, Math.PI * 2);
+    ctx.stroke();
+  } else {
+    const w = opts.w ?? 24;
+    const h = opts.h ?? 150;
+    const hw = w / 2;
+    const hh = h / 2;
+    const grad = ctx.createLinearGradient(-hw, 0, hw, 0);
+    grad.addColorStop(0, '#475569');
+    grad.addColorStop(0.35, '#94a3b8');
+    grad.addColorStop(1, '#1e293b');
+    ctx.fillStyle = grad;
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.roundRect(-hw, -hh, w, h, 4);
+    ctx.fill();
+    ctx.stroke();
+
+    // Diagonal hazard cap & steel rivets
+    ctx.fillStyle = '#f59e0b';
+    ctx.fillRect(-hw + 2, -hh + 4, w - 4, 10);
+    ctx.fillStyle = '#e2e8f0';
+    for (let ry = -hh + 26; ry <= hh - 16; ry += 28) {
+      ctx.beginPath();
+      ctx.arc(-hw * 0.35, ry, 2.2, 0, Math.PI * 2);
+      ctx.arc(hw * 0.35, ry, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+
+export function drawWindStreaks(
+  ctx: CanvasRenderingContext2D,
+  windX: number,
+  time: number,
+): void {
+  if (Math.abs(windX) < 0.00004) return;
+  const dir = windX > 0 ? 1 : -1;
+  const strength = Math.min(1, Math.abs(windX) / 0.0003);
+  ctx.save();
+  ctx.strokeStyle = `rgba(255, 255, 255, ${0.18 + strength * 0.24})`;
+  ctx.lineWidth = 2;
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 9; i++) {
+    const speed = 150 + strength * 240 + (i % 3) * 45;
+    const rawX = (i * 210 + time * speed * dir) % 1900;
+    const x = rawX < -200 ? rawX + 1900 : rawX;
+    const y = 95 + (i % 5) * 95 + Math.sin(time * 2 + i) * 14;
+    const len = 42 + strength * 44;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.quadraticCurveTo(x + len * 0.5 * dir, y - 5, x + len * dir, y + 2);
+    ctx.stroke();
   }
   ctx.restore();
 }
@@ -716,6 +965,50 @@ export function drawBlock2D(
     ctx.moveTo(hw - 3.8, hh - 6);
     ctx.arc(hw - 6, hh - 6, 2.2, 0, Math.PI * 2);
     ctx.fill();
+  } else if (material === 'barrel') {
+    // Volatile steel explosive hazard barrel (red drum, yellow hazard band, dark hoops)
+    const pulse = damageStage >= 1 ? 0.5 + 0.5 * Math.sin(time * 24) : 0;
+    if (damageStage >= 1) {
+      ctx.strokeStyle = `rgba(249, 115, 22, ${0.45 + pulse * 0.45})`;
+      ctx.lineWidth = 6 + pulse * 3;
+      ctx.beginPath();
+      ctx.roundRect(-hw - 2, -hh - 2, w + 4, h + 4, 8);
+      ctx.stroke();
+    }
+    const grad = ctx.createLinearGradient(-hw, 0, hw, 0);
+    grad.addColorStop(0, '#991b1b');
+    grad.addColorStop(0.32, '#ef4444');
+    grad.addColorStop(0.68, '#dc2626');
+    grad.addColorStop(1, '#7f1d1d');
+    ctx.fillStyle = grad;
+    ctx.strokeStyle = '#1f2937';
+    ctx.lineWidth = 3.2;
+    ctx.beginPath();
+    ctx.roundRect(-hw, -hh, w, h, 8);
+    ctx.fill();
+    ctx.stroke();
+
+    // Yellow hazard belly stripe
+    ctx.fillStyle = '#facc15';
+    ctx.fillRect(-hw + 2, -9, w - 4, 18);
+    // Steel ribs
+    ctx.fillStyle = '#334155';
+    ctx.fillRect(-hw - 1, -hh + 6, w + 2, 4.5);
+    ctx.fillRect(-hw - 1, hh - 10.5, w + 2, 4.5);
+
+    // Hazard flame diamond
+    ctx.fillStyle = '#991b1b';
+    ctx.beginPath();
+    ctx.moveTo(0, -7);
+    ctx.lineTo(7, 0);
+    ctx.lineTo(0, 7);
+    ctx.lineTo(-7, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#fef08a';
+    ctx.beginPath();
+    ctx.arc(0, 0.5, 2.6, 0, Math.PI * 2);
+    ctx.fill();
   } else {
     const grad = ctx.createLinearGradient(-hw, -hh, hw, hh);
     grad.addColorStop(0, damageStage === 2 ? '#c88340' : '#dfa05c');
@@ -755,7 +1048,7 @@ export function drawBlock2D(
   }
 
   // Distinctive material-specific 3-stage damage visuals
-  if (damageStage >= 1 && material === 'tnt') {
+  if (damageStage >= 1 && (material === 'tnt' || material === 'barrel')) {
     const sparkR = 4.5 + Math.sin(time * 32) * 2;
     ctx.strokeStyle = '#78350f';
     ctx.lineWidth = 3;
@@ -806,11 +1099,19 @@ export function drawBlock2D(
       ctx.moveTo(hw * 0.55, -hh * 0.3);
       ctx.lineTo(hw * 0.14, hh * 0.15);
       ctx.lineTo(hw * 0.72, hh * 0.35);
+      // Chipped stone edge notch
+      ctx.fillStyle = 'rgba(15,23,42,0.45)';
+      ctx.beginPath();
+      ctx.moveTo(-hw, -hh);
+      ctx.lineTo(-hw + Math.min(12, w * 0.3), -hh);
+      ctx.lineTo(-hw, -hh + Math.min(10, h * 0.3));
+      ctx.closePath();
+      ctx.fill();
     }
     ctx.stroke();
   } else if (damageStage >= 1) {
-    ctx.strokeStyle = 'rgba(42,22,8,0.86)';
-    ctx.lineWidth = damageStage === 2 ? 2.6 : 1.9;
+    ctx.strokeStyle = 'rgba(42,22,8,0.88)';
+    ctx.lineWidth = damageStage === 2 ? 2.8 : 1.9;
     ctx.lineCap = 'round';
     ctx.beginPath();
     if (w > h) {
@@ -821,6 +1122,9 @@ export function drawBlock2D(
         ctx.moveTo(-hw * 0.35, hh * 0.62);
         ctx.lineTo(hw * 0.15, hh * 0.15);
         ctx.lineTo(hw * 0.72, hh * 0.52);
+        ctx.moveTo(-hw * 0.08, -hh);
+        ctx.lineTo(hw * 0.08, 0);
+        ctx.lineTo(-hw * 0.05, hh);
       }
     } else {
       ctx.moveTo(-hw * 0.15, -hh * 0.72);
@@ -830,6 +1134,9 @@ export function drawBlock2D(
         ctx.moveTo(hw * 0.42, -hh * 0.45);
         ctx.lineTo(0, hh * 0.15);
         ctx.lineTo(hw * 0.48, hh * 0.72);
+        ctx.moveTo(-hw, hh * 0.08);
+        ctx.lineTo(0, -hh * 0.04);
+        ctx.lineTo(hw, hh * 0.14);
       }
     }
     ctx.stroke();
@@ -862,6 +1169,8 @@ export function drawBlock2D(
   ctx.restore();
 }
 
+export type BirdExpression = 'idle' | 'aiming' | 'flying' | 'ability' | 'hurt' | 'victory';
+
 export interface BirdAnimOpts {
   aimPower?: number;
   flying?: boolean;
@@ -870,6 +1179,9 @@ export interface BirdAnimOpts {
   fuseUrgent?: boolean;
   isEgg?: boolean;
   inflated?: boolean;
+  expression?: BirdExpression;
+  launchStretch?: number;
+  abilityPulse?: number;
 }
 
 const BIRD_BODY_COLORS: Record<BirdType, [string, string, string]> = {
@@ -924,6 +1236,11 @@ export function drawBird2D(
   const fuseUrgent = opts?.fuseUrgent ?? false;
   const isEgg = opts?.isEgg ?? false;
   const inflated = opts?.inflated ?? false;
+  const launchStretch = opts?.launchStretch ?? 0;
+  const abilityPulse = opts?.abilityPulse ?? 0;
+  const expression: BirdExpression =
+    opts?.expression ??
+    (flying ? (abilityPulse > 0 ? 'ability' : 'flying') : aimPower > 0 ? 'aiming' : 'idle');
 
   // Matilda's explosive egg bomb
   if (isEgg) {
@@ -944,12 +1261,34 @@ export function drawBird2D(
   }
 
   const baseR = BIRD_META[type].radius;
-  const r = inflated ? baseR * 2.15 : baseR;
+  const inflateBounce =
+    inflated && abilityPulse > 0 ? 1 + Math.sin(abilityPulse * Math.PI * 3) * 0.22 * abilityPulse : 1;
+  const r = inflated ? baseR * 2.15 * inflateBounce : baseR;
 
   ctx.save();
 
+  // Snappy launch & ability activation squash-and-stretch pose
+  if (launchStretch > 0.01) {
+    const sx = 1 + launchStretch * 0.28;
+    const sy = 1 - launchStretch * 0.2;
+    ctx.scale(sx, sy);
+  } else if (abilityPulse > 0.01) {
+    if (type === 'chuck') {
+      ctx.scale(1 + abilityPulse * 0.34, 1 - abilityPulse * 0.22);
+    } else if (type === 'terence' || type === 'silver') {
+      ctx.scale(1 - abilityPulse * 0.16, 1 + abilityPulse * 0.24);
+    } else if (type === 'red') {
+      const puff = 1 + abilityPulse * 0.22;
+      ctx.scale(puff, puff);
+    } else if (type === 'stella' || type === 'hal') {
+      ctx.rotate(Math.sin(abilityPulse * Math.PI * 4) * 0.22 * abilityPulse);
+    } else if (type === 'matilda') {
+      ctx.scale(1 - abilityPulse * 0.12, 1 + abilityPulse * 0.18);
+    }
+  }
+
   // Ability-ready aura ring when airborne & untapped
-  if (flying && abilityReady && type !== 'red') {
+  if (flying && abilityReady) {
     const pulse = 0.5 + 0.5 * Math.sin(time * 14);
     ctx.save();
     ctx.strokeStyle = `${BIRD_META[type].accent}${Math.round((0.48 + pulse * 0.4) * 255)
@@ -1046,14 +1385,33 @@ export function drawBird2D(
     ctx.setLineDash([]);
     ctx.restore();
   } else if (flying && type === 'red') {
-    ctx.strokeStyle = 'rgba(254, 202, 202, 0.65)';
-    ctx.lineWidth = 2.8;
-    ctx.lineCap = 'round';
+    if (abilityUsed) {
+      // Battle cry crimson sonic arcs bursting forward
+      const wave = abilityPulse > 0 ? 1 - abilityPulse : 0.6;
+      ctx.strokeStyle = `rgba(248, 113, 113, ${abilityPulse > 0 ? 0.92 : 0.55})`;
+      ctx.lineWidth = abilityPulse > 0 ? 4.5 : 3;
+      ctx.lineCap = 'round';
+      for (let w = 0; w < 2; w++) {
+        ctx.beginPath();
+        ctx.arc(r * 0.4, 0, r + 10 + w * 12 + wave * 18, -0.7, 0.7);
+        ctx.stroke();
+      }
+    } else {
+      ctx.strokeStyle = 'rgba(254, 202, 202, 0.65)';
+      ctx.lineWidth = 2.8;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-r - 8, -7);
+      ctx.lineTo(-r - 22, -9);
+      ctx.moveTo(-r - 8, 7);
+      ctx.lineTo(-r - 22, 9);
+      ctx.stroke();
+    }
+  } else if (flying && abilityUsed && type === 'matilda') {
+    ctx.strokeStyle = 'rgba(254, 243, 199, 0.85)';
+    ctx.lineWidth = 3;
     ctx.beginPath();
-    ctx.moveTo(-r - 8, -7);
-    ctx.lineTo(-r - 22, -9);
-    ctx.moveTo(-r - 8, 7);
-    ctx.lineTo(-r - 22, 9);
+    ctx.arc(0, 0, r + 8, Math.PI * 0.25, Math.PI * 1.1);
     ctx.stroke();
   }
 
@@ -1230,54 +1588,110 @@ export function drawBird2D(
     ctx.stroke();
   }
 
-  // Eyes facing +X
+  // Eyes facing +X with expressive reaction states (hurt, victory, aiming, ability, flying, idle)
   const ex = type === 'chuck' ? 1 : r * 0.26;
   const ey = -r * 0.12;
-  const eyeScale = flying ? 1.12 : 1;
+  const eyeScale = expression === 'flying' || expression === 'ability' ? 1.16 : 1;
   const eyeR = Math.min(r * 0.24, 9) * eyeScale;
-  ctx.fillStyle = '#ffffff';
-  ctx.strokeStyle = '#0f172a';
-  ctx.lineWidth = 2;
-  for (let i = 0; i < EYE_OFFSETS_BIRD.length; i++) {
-    const ox = EYE_OFFSETS_BIRD[i] * (inflated ? 1.55 : 1);
-    ctx.beginPath();
-    ctx.arc(ex + ox, ey, eyeR, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-    ctx.fillStyle = '#0f172a';
-    ctx.beginPath();
-    ctx.arc(ex + ox + 2.2, ey + 0.5, eyeR * 0.42, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#ffffff';
-  }
-
-  // Determined eyebrows (heavier for Red/Terence, light arched for Stella/Matilda)
-  const browDrop = aimPower * 3;
-  ctx.strokeStyle = type === 'terence' ? '#1c1917' : type === 'bomb' ? '#92400e' : '#0f172a';
-  ctx.lineWidth = type === 'terence' ? 6.2 : type === 'stella' || type === 'matilda' ? 2.6 : 4.2;
-  ctx.lineCap = 'round';
-  ctx.beginPath();
-  if (type === 'stella') {
-    ctx.moveTo(ex - 9, ey - 10);
-    ctx.quadraticCurveTo(ex - 4, ey - 14, ex + 1, ey - 10);
-    ctx.moveTo(ex + 3, ey - 10);
-    ctx.quadraticCurveTo(ex + 8, ey - 14, ex + 13, ey - 10);
+  if (expression === 'victory') {
+    // Happy curved celebration eyes (^ ^)
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 3.2;
+    ctx.lineCap = 'round';
+    for (let i = 0; i < EYE_OFFSETS_BIRD.length; i++) {
+      const ox = EYE_OFFSETS_BIRD[i] * (inflated ? 1.55 : 1);
+      ctx.beginPath();
+      ctx.arc(ex + ox, ey + 2, eyeR * 0.78, Math.PI * 1.12, Math.PI * 1.88);
+      ctx.stroke();
+    }
+  } else if (expression === 'hurt') {
+    // Dizzy X-eyes on heavy impact
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 3;
+    ctx.lineCap = 'round';
+    for (let i = 0; i < EYE_OFFSETS_BIRD.length; i++) {
+      const ox = EYE_OFFSETS_BIRD[i] * (inflated ? 1.55 : 1);
+      const s = eyeR * 0.62;
+      ctx.beginPath();
+      ctx.moveTo(ex + ox - s, ey - s);
+      ctx.lineTo(ex + ox + s, ey + s);
+      ctx.moveTo(ex + ox + s, ey - s);
+      ctx.lineTo(ex + ox - s, ey + s);
+      ctx.stroke();
+    }
   } else {
-    ctx.moveTo(ex - 11, ey - 9 + browDrop);
-    ctx.lineTo(ex + 2, ey - 4 + browDrop);
-    ctx.lineTo(ex + 13, ey - 10 + browDrop);
+    ctx.fillStyle = '#ffffff';
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 2;
+    for (let i = 0; i < EYE_OFFSETS_BIRD.length; i++) {
+      const ox = EYE_OFFSETS_BIRD[i] * (inflated ? 1.55 : 1);
+      ctx.beginPath();
+      ctx.arc(ex + ox, ey, eyeR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#0f172a';
+      const pupilR = expression === 'ability' ? eyeR * 0.34 : eyeR * 0.42;
+      ctx.beginPath();
+      ctx.arc(ex + ox + 2.2, ey + (expression === 'aiming' ? 0.8 : 0.5), pupilR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+    }
   }
-  ctx.stroke();
 
-  // Beak pointing right (+X) — Hal gets his signature long curved toucan beak!
+  // Determined eyebrows (skip during happy victory / dizzy hurt)
+  if (expression !== 'victory' && expression !== 'hurt') {
+    const browDrop = aimPower * 3.5 + (expression === 'ability' ? 2.5 : 0);
+    ctx.strokeStyle = type === 'terence' ? '#1c1917' : type === 'bomb' ? '#92400e' : '#0f172a';
+    ctx.lineWidth = type === 'terence' ? 6.2 : type === 'stella' || type === 'matilda' ? 2.6 : 4.2;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    if (type === 'stella' && expression !== 'ability') {
+      ctx.moveTo(ex - 9, ey - 10);
+      ctx.quadraticCurveTo(ex - 4, ey - 14, ex + 1, ey - 10);
+      ctx.moveTo(ex + 3, ey - 10);
+      ctx.quadraticCurveTo(ex + 8, ey - 14, ex + 13, ey - 10);
+    } else {
+      ctx.moveTo(ex - 11, ey - 9 + browDrop);
+      ctx.lineTo(ex + 2, ey - 4 + browDrop);
+      ctx.lineTo(ex + 13, ey - 10 + browDrop);
+    }
+    ctx.stroke();
+  }
+
+  // Beak pointing right (+X) — open wide during ability shout / hurt / cheering victory!
+  const beakOpen = expression === 'ability' || expression === 'hurt' ? 5.5 : expression === 'victory' ? 3.5 : 0;
   ctx.fillStyle = type === 'hal' ? '#fb923c' : '#f59e0b';
   ctx.strokeStyle = '#0f172a';
   ctx.lineWidth = 2;
   if (type === 'hal') {
     ctx.beginPath();
-    ctx.moveTo(ex + 6, ey + 1);
+    ctx.moveTo(ex + 6, ey + 1 - beakOpen * 0.35);
     ctx.quadraticCurveTo(r + 22, ey - 3, r + 26, ey + 16);
-    ctx.quadraticCurveTo(r + 12, ey + 12, ex + 5, ey + 14);
+    ctx.quadraticCurveTo(r + 12, ey + 12 + beakOpen * 0.4, ex + 5, ey + 14 + beakOpen * 0.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  } else if (beakOpen > 0) {
+    // Open upper + lower beak with dark mouth interior
+    ctx.fillStyle = '#450a0a';
+    ctx.beginPath();
+    ctx.moveTo(ex + 7, ey + 5);
+    ctx.lineTo(r + (inflated ? 9 : 11), ey + 8);
+    ctx.lineTo(ex + 7, ey + 14 + beakOpen);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#f59e0b';
+    ctx.beginPath();
+    ctx.moveTo(ex + 7, ey + 2 - beakOpen * 0.35);
+    ctx.lineTo(r + (inflated ? 10 : 13), ey + 5 - beakOpen * 0.25);
+    ctx.lineTo(ex + 7, ey + 9);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(ex + 7, ey + 10 + beakOpen * 0.45);
+    ctx.lineTo(r + (inflated ? 8 : 10), ey + 11 + beakOpen * 0.5);
+    ctx.lineTo(ex + 7, ey + 16 + beakOpen * 0.5);
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
@@ -1289,6 +1703,28 @@ export function drawBird2D(
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
+  }
+
+  // Orbiting dizzy stars when stunned by impact
+  if (expression === 'hurt') {
+    ctx.fillStyle = '#fde047';
+    for (let s = 0; s < 3; s++) {
+      const a = time * 8 + (s * Math.PI * 2) / 3;
+      const sx = Math.cos(a) * (r * 0.65);
+      const sy = -r - 8 + Math.sin(a) * 6;
+      ctx.beginPath();
+      ctx.arc(sx, sy, 3.6, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else if (expression === 'victory') {
+    // Celebratory floating sparkle glints
+    const twinkle = 0.5 + 0.5 * Math.sin(time * 10);
+    ctx.fillStyle = `rgba(254, 240, 138, ${0.55 + twinkle * 0.45})`;
+    const sp = r + 9 + twinkle * 4;
+    ctx.beginPath();
+    ctx.arc(-sp * 0.65, -sp * 0.72, 3.2, 0, Math.PI * 2);
+    ctx.arc(sp * 0.72, -sp * 0.62, 2.8, 0, Math.PI * 2);
+    ctx.fill();
   }
 
   ctx.restore();

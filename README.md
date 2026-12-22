@@ -1,26 +1,44 @@
-# FeatherFling 2D
+# Slingit (FeatherFling 2D)
 
-A vibrant 2D physics slingshot arcade game built with **HTML5 2D Canvas**, **Matter.js**, **React**, and **MediaPipe Hand Landmarker** — featuring **10 destructible outdoor levels**, original cartoon birds and pigs, parallax scenery, slow-motion collapses, procedural Web Audio sound effects, and real-time webcam hand-gesture controls with full mouse backup.
+A vibrant 2D physics slingshot arcade game built with **HTML5 2D Canvas**, **Matter.js**, **React**, and **MediaPipe Hand Landmarker** — featuring **10 destructible outdoor levels**, 10 movie-inspired cartoon birds, parallax scenery, slow-motion collapses, procedural Web Audio sound effects, and real-time webcam hand-gesture controls with full mouse and touch backup.
 
 ## Architecture
 
-- **`FeatherFling2DEngine` (`src/game/engine2d.ts`)**: Runs the fixed-timestep **Matter.js** physics simulation, game state machine, particle/shockwave effects, and **HTML5 2D Canvas** rendering (`src/game/renderer2d.ts`).
-- **`HandTracker` (`src/game/handTracker.ts`)**: Captures webcam frames locally and detects hand landmarks via **MediaPipe Hand Landmarker** (`@mediapipe/tasks-vision`) with pinch/open-palm gesture tracking.
+- **`FeatherFling2DEngine` (`src/game/engine2d.ts`)**: Thin coordinator managing the loop, camera, physics world, input wiring, and delegating to focused subsystems:
+  - **`GameStateManager` (`src/game/GameStateManager.ts`)**: Phases, score, stars, slow motion, intro sequence, and hints.
+  - **`CollisionSystem` (`src/game/CollisionSystem.ts`)**: Buffered collision dispatch, damage stages, explosions, and gravity waking.
+  - **`BirdAbilitySystem` (`src/game/BirdAbilitySystem.ts`)**: Distinct mid-air abilities for all 10 birds.
+  - **`ParticleSystem` (`src/game/ParticleSystem.ts`)**: Object-pooled debris, shockwave rings, speed streaks, adaptive particle limits, trails, and score popups.
+  - **`Renderer2D` (`src/game/SceneRenderer2D.ts`)**: Scene composition, trajectory prediction, and impact reticles built on the low-level primitives in `src/game/renderer2d.ts`.
+  - **`InputController` (`src/game/InputController.ts`)**: Mouse, multi-touch mobile, pointer cancel, hand-gesture input, resize, and visibility lifecycle management.
+  - *Planned next extraction:* `PhysicsController`.
+- **`HandTracker` (`src/game/handTracker.ts`)**: Captures webcam frames locally and detects hand landmarks via **MediaPipe Hand Landmarker** (`@mediapipe/tasks-vision`) with decoupled model/session lifecycles and GPU-to-CPU fallback.
 - **Progress Persistence (`src/game/levels.ts`)**: Validates and stores per-level completion, stars (`0–3`), and best scores in `localStorage`.
 
 ## Quick Start
 
-1. Make sure **Node.js 18+** is installed.
+This repository uses **Bun** as its primary package manager (matching `bun.lock`). Standard `npm` scripts work as well.
+
+1. Make sure **Bun 1.2+** (or **Node.js 20+**) is installed.
 2. Install dependencies:
    ```bash
-   npm install
+   bun install
    ```
 3. Start the local dev server:
    ```bash
-   npm run dev
+   bun run dev
    ```
 4. Open **Google Chrome** or **Microsoft Edge** at `http://localhost:3000`.
 5. Click **Start Game** and allow webcam access (frames are processed locally in your browser via MediaPipe).
+
+## Scripts
+
+- `bun run dev` — Start Vite dev server on port 3000
+- `bun run typecheck` / `bun run lint` — Run TypeScript checking (`tsc --noEmit`)
+- `bun run test` — Run unit, component, and multi-component integration tests (Vitest)
+- `bun run test:e2e` — Run Playwright browser tests (Desktop Chrome, Mobile Portrait & Mobile Landscape)
+- `bun run build` — Create production bundle
+- `bun run verify` — Run typecheck, tests, and production build
 
 ## Hand Gesture Controls
 
@@ -42,6 +60,6 @@ A vibrant 2D physics slingshot arcade game built with **HTML5 2D Canvas**, **Mat
 ## Production Build
 
 ```bash
-npm run build
-npm run preview
+bun run build
+bun run preview
 ```

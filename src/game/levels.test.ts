@@ -184,4 +184,34 @@ describe('level progress & unlock rules', () => {
       }
     }
   });
+
+  it('classifies all 10 levels into difficulty tiers and covers every Track 4 mechanic', () => {
+    expect(LEVELS).toHaveLength(10);
+
+    const tiers = new Set(LEVELS.map((l) => l.difficulty));
+    expect(tiers.has('easy')).toBe(true);
+    expect(tiers.has('intermediate')).toBe(true);
+    expect(tiers.has('advanced')).toBe(true);
+
+    for (const lvl of LEVELS) {
+      expect(lvl.mechanicTag.trim().length).toBeGreaterThan(0);
+      expect(lvl.bonusObjective).toBeDefined();
+      expect(lvl.bonusObjective!.reward).toBeGreaterThan(0);
+    }
+
+    expect(LEVELS.some((l) => l.platforms?.some((p) => p.kind === 'moving'))).toBe(true);
+    expect(LEVELS.some((l) => l.platforms?.some((p) => p.kind === 'suspended'))).toBe(true);
+    expect(LEVELS.some((l) => l.blocks.some((b) => b.material === 'barrel'))).toBe(true);
+    expect(LEVELS.some((l) => Boolean(l.wind))).toBe(true);
+    expect(LEVELS.some((l) => (l.obstacles?.length ?? 0) > 0)).toBe(true);
+    expect(LEVELS.some((l) => l.isChallenge && l.birds.length <= 3)).toBe(true);
+
+    const saved = saveLevelProgress(2, 2, 18000, true);
+    expect(saved[2]?.bonusComplete).toBe(true);
+    const reloaded = loadProgress();
+    expect(reloaded[2]?.bonusComplete).toBe(true);
+    // Replaying without bonus should preserve earned bonusComplete
+    const replayed = saveLevelProgress(2, 1, 9000, false);
+    expect(replayed[2]?.bonusComplete).toBe(true);
+  });
 });

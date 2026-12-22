@@ -108,6 +108,7 @@ export function WebcamPreview({
       {/* Keep video & canvas mounted while collapsed so tracking never pauses or disconnects */}
       <div
         aria-hidden={collapsed}
+        inert={collapsed}
         className={
           collapsed
             ? 'pointer-events-none fixed -left-[9999px] top-0 w-52 h-40 opacity-0 overflow-hidden'

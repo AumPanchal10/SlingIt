@@ -133,7 +133,11 @@ export class GameStateManager {
     return 'continue';
   }
 
-  public finishVictory(bonusBirds: number): {
+  public finishVictory(
+    bonusBirds: number,
+    bonusComplete = false,
+    bonusReward = 0,
+  ): {
     alreadyVictory: boolean;
     starsEarned: number;
     isNewBest: boolean;
@@ -151,13 +155,16 @@ export class GameStateManager {
     this.phase = 'victory';
     this.bonusBirds = bonusBirds;
     this.score += bonusBirds * 3500;
+    if (bonusComplete && bonusReward > 0) {
+      this.score += bonusReward;
+    }
 
     const [t1, t2, t3] = this.level.starThresholds;
     this.starsEarned = this.score >= t3 ? 3 : this.score >= t2 ? 2 : this.score >= t1 ? 1 : 0;
 
     const prevBest = this.bestScore;
     this.isNewBest = this.score > prevBest && this.score > 0;
-    const saved = saveLevelProgress(this.level.id, this.starsEarned, this.score);
+    const saved = saveLevelProgress(this.level.id, this.starsEarned, this.score, bonusComplete);
     this.bestScore = saved[this.level.id]?.bestScore ?? this.score;
 
     return {

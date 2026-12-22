@@ -8,9 +8,12 @@ import {
   type BlockShape,
   type LevelDef,
   type LevelProgress,
+  type ObstacleDef,
   type PigDef,
   type PigType,
   type PlatformDef,
+  type PlatformKind,
+  type PlatformMotion,
 } from './types';
 
 export function dedupeBirdSquad(birds: BirdType[], maxSlots: number): BirdType[] {
@@ -63,24 +66,56 @@ function tnt(x: number, elevation: number): BlockDef {
   return b(x, elevation, 48, 48, 'tnt');
 }
 
-/** Places a static floating island or stepped earth terrace measured upward from ground. */
+/** Places a volatile 38x46 explosive hazard barrel resting at `elevation` pixels above ground. */
+function barrel(x: number, elevation: number): BlockDef {
+  return b(x, elevation, 38, 46, 'barrel');
+}
+
+/** Places a static floating island, terrace, moving lift, or suspended platform. */
 function plat(
   x: number,
   elevationTop: number,
   w: number,
   h: number,
-  kind: 'island' | 'terrace',
+  kind: PlatformKind,
+  opts?: { motion?: PlatformMotion; anchorY?: number },
 ): PlatformDef {
-  return { x, topY: G - elevationTop, w, h, kind };
+  return {
+    x,
+    topY: G - elevationTop,
+    w,
+    h,
+    kind,
+    ...(opts?.motion ? { motion: opts.motion } : {}),
+    ...(opts?.anchorY !== undefined ? { anchorY: opts.anchorY } : {}),
+  };
+}
+
+/** Places a bouncy bumper pad or indestructible iron deflector pillar. */
+function bumper(x: number, elevationCenter: number, r = 24): ObstacleDef {
+  return { x, y: G - elevationCenter, r, kind: 'bumper' };
+}
+
+function ironPillar(x: number, elevationBottom: number, w: number, h: number): ObstacleDef {
+  return { x, y: G - elevationBottom - h / 2, w, h, kind: 'iron_pillar' };
 }
 
 export const LEVELS: LevelDef[] = [
-  // Level 1: Symmetrical Spire Castle (inspired by reference image 2)
+  // Level 1: Easy — Classic Castle & Glass Vault
   {
     id: 1,
     name: 'Meadow Outpost',
     subtitle: 'Breach the twin-spire timber castle and ice vault',
     theme: 'meadow',
+    difficulty: 'easy',
+    mechanicTag: 'Glass Vault',
+    bonusObjective: {
+      id: 'l1_save',
+      type: 'save_bird',
+      target: 1,
+      label: 'Finish with 1+ bird left',
+      reward: 2500,
+    },
     birds: ['red', 'chuck', 'blues'],
     starThresholds: [6000, 11000, 17000],
     platforms: [plat(1040, 22, 460, 22, 'terrace')],
@@ -132,12 +167,21 @@ export const LEVELS: LevelDef[] = [
     pigs: [p(988, 22, 'scout'), p(1040, 22, 'guard'), p(1092, 22, 'scout')],
   },
 
-  // Level 2: Floating Islands & Terraces (inspired by reference image 1)
+  // Level 2: Easy — Explosive Barrels & Floating Islands
   {
     id: 2,
     name: 'Sky Island Perch',
-    subtitle: 'Clear the floating island and stepped TNT terrace',
+    subtitle: 'Chain explosive barrels across the stepped island terrace',
     theme: 'meadow',
+    difficulty: 'easy',
+    mechanicTag: 'Explosive Barrels',
+    bonusObjective: {
+      id: 'l2_blast',
+      type: 'trigger_blast',
+      target: 2,
+      label: 'Trigger 2+ blasts',
+      reward: 2500,
+    },
     birds: ['chuck', 'red', 'blues', 'bomb'],
     starThresholds: [11000, 17500, 25000],
     platforms: [
@@ -146,7 +190,7 @@ export const LEVELS: LevelDef[] = [
       plat(1090, 296, 165, 50, 'island'),
     ],
     blocks: [
-      // Left terrace timber frame + glass wedge cap
+      // Left terrace timber frame + explosive barrel
       b(840, 58, 18, 92, 'wood'),
       b(926, 58, 18, 92, 'wood'),
       b(883, 150, 120, 18, 'wood'),
@@ -154,18 +198,18 @@ export const LEVELS: LevelDef[] = [
       b(906, 168, 42, 42, 'glass'),
       b(906, 210, 42, 36, 'wood', 0, 'triangle'),
 
-      // Lower right terrace with TNT crate under wood frame
+      // Lower right terrace with TNT + hazard barrel chain
       b(1040, 74, 20, 96, 'wood'),
       b(1152, 74, 20, 96, 'wood'),
       b(1096, 170, 146, 18, 'wood'),
       tnt(1096, 74),
-      b(1096, 188, 44, 40, 'wood', 0, 'triangle'),
+      barrel(1096, 188),
 
       // Floating island perch in mid-air
       b(1042, 296, 20, 76, 'glass'),
       b(1138, 296, 20, 76, 'wood'),
       b(1090, 372, 132, 18, 'wood'),
-      b(1090, 390, 46, 42, 'wood', 0, 'triangle'),
+      barrel(1090, 390),
     ],
     pigs: [
       p(883, 58, 'scout'),
@@ -175,12 +219,22 @@ export const LEVELS: LevelDef[] = [
     ],
   },
 
-  // Level 3: Sunlit Glasshouse (Chuck leads for fast ability tests)
+  // Level 3: Easy — Bouncy Bumper Pad & Glasshouse
   {
     id: 3,
     name: 'Sunlit Glasshouse',
-    subtitle: 'Shatter the glass to spark the TNT crate',
+    subtitle: 'Bank shots off the bumper pad or smash straight into TNT',
     theme: 'meadow',
+    difficulty: 'easy',
+    mechanicTag: 'Bumper Banks',
+    obstacles: [bumper(765, 115, 24)],
+    bonusObjective: {
+      id: 'l3_destruct',
+      type: 'destruction_pct',
+      target: 75,
+      label: 'Destroy 75%+ of the fort',
+      reward: 2500,
+    },
     birds: ['chuck', 'blues', 'bomb', 'matilda'],
     starThresholds: [11000, 18000, 26000],
     platforms: [plat(1005, 24, 340, 24, 'terrace')],
@@ -200,18 +254,29 @@ export const LEVELS: LevelDef[] = [
     pigs: [p(917, 24, 'scout'), p(1093, 24, 'scout'), p(1005, 152, 'guard')],
   },
 
-  // Level 4: Twin Terraces (Matilda & Bubbles shine)
+  // Level 4: Intermediate — Moving Platform Lift
   {
     id: 4,
     name: 'Twin Terraces',
-    subtitle: 'Drop an egg on the stepped valley forts',
+    subtitle: 'Time your shot for the moving lookout lift',
     theme: 'meadow',
+    difficulty: 'intermediate',
+    mechanicTag: 'Moving Lift',
+    bonusObjective: {
+      id: 'l4_ability',
+      type: 'use_ability',
+      target: 1,
+      label: 'Use 1+ special ability',
+      reward: 2500,
+    },
     birds: ['matilda', 'bubbles', 'hal', 'terence'],
     starThresholds: [13000, 20000, 29000],
     platforms: [
       plat(835, 48, 150, 48, 'terrace'),
       plat(1045, 92, 175, 92, 'terrace'),
-      plat(1195, 196, 128, 48, 'island'),
+      plat(1195, 196, 128, 34, 'moving', {
+        motion: { axis: 'y', amplitude: 44, speed: 1.5, phase: 0.4 },
+      }),
     ],
     blocks: [
       // Lower left fort
@@ -227,7 +292,7 @@ export const LEVELS: LevelDef[] = [
       b(1080, 214, 20, 82, 'glass'),
       b(1045, 296, 118, 18, 'wood'),
       tnt(1045, 92),
-      // Floating island lookout (framed cleanly within comfortable shot range)
+      // Moving lookout deck
       b(1162, 196, 18, 66, 'wood'),
       b(1228, 196, 18, 66, 'wood'),
       b(1195, 262, 98, 16, 'wood'),
@@ -240,15 +305,27 @@ export const LEVELS: LevelDef[] = [
     ],
   },
 
-  // Level 5: Redrock Span (Canyon Theme!)
+  // Level 5: Intermediate — Suspended Barrel Drop Bridge
   {
     id: 5,
     name: 'Redrock Span',
-    subtitle: 'Chain a blast across the canyon bridge',
+    subtitle: 'Snap the hanging cable to drop an explosive barrel onto the span',
     theme: 'canyon',
+    difficulty: 'intermediate',
+    mechanicTag: 'Suspended Drop',
+    bonusObjective: {
+      id: 'l5_blast',
+      type: 'trigger_blast',
+      target: 2,
+      label: 'Trigger 2+ blasts',
+      reward: 3000,
+    },
     birds: ['bomb', 'stella', 'chuck', 'terence'],
     starThresholds: [14000, 22000, 31000],
-    platforms: [plat(1020, 28, 410, 28, 'terrace')],
+    platforms: [
+      plat(1020, 28, 410, 28, 'terrace'),
+      plat(1020, 368, 116, 22, 'suspended', { anchorY: 50 }),
+    ],
     blocks: [
       b(850, 28, 32, 114, 'stone'),
       b(1020, 28, 26, 114, 'wood'),
@@ -265,6 +342,8 @@ export const LEVELS: LevelDef[] = [
       b(1112, 274, 46, 44, 'wood', 0, 'triangle'),
       tnt(945, 28),
       tnt(1095, 28),
+      // Suspended barrel payload directly over the center span
+      barrel(1020, 368),
     ],
     pigs: [
       p(890, 28, 'scout'),
@@ -274,12 +353,22 @@ export const LEVELS: LevelDef[] = [
     ],
   },
 
-  // Level 6: Granite Bastion
+  // Level 6: Intermediate — Indestructible Iron Shield Obstacle
   {
     id: 6,
     name: 'Granite Bastion',
-    subtitle: 'Curve Hal behind the shield wall or dive with Silver',
+    subtitle: 'Curve Hal or loop Silver around the indestructible iron shield',
     theme: 'canyon',
+    difficulty: 'intermediate',
+    mechanicTag: 'Iron Shield',
+    obstacles: [ironPillar(765, 0, 24, 175)],
+    bonusObjective: {
+      id: 'l6_destruct',
+      type: 'destruction_pct',
+      target: 70,
+      label: 'Destroy 70%+ of the fort',
+      reward: 3000,
+    },
     birds: ['hal', 'silver', 'terence', 'bomb'],
     starThresholds: [13000, 21000, 30000],
     platforms: [plat(1215, 236, 128, 48, 'island')],
@@ -293,7 +382,7 @@ export const LEVELS: LevelDef[] = [
       b(990, 144, 20, 88, 'glass'),
       b(1110, 144, 20, 88, 'glass'),
       b(1050, 232, 162, 22, 'wood'),
-      tnt(906, 0),
+      barrel(906, 0),
       b(1182, 236, 18, 66, 'glass'),
       b(1248, 236, 18, 66, 'glass'),
       b(1215, 302, 96, 16, 'wood'),
@@ -306,13 +395,23 @@ export const LEVELS: LevelDef[] = [
     ],
   },
 
-  // Level 7: Boomerang Mesa
+  // Level 7: Intermediate — Challenge Level (Limited Birds!)
   {
     id: 7,
     name: 'Boomerang Mesa',
-    subtitle: 'Trigger a floating-island cascade into the mesa hall',
+    subtitle: 'Challenge: clear the mesa with only two birds',
     theme: 'canyon',
-    birds: ['hal', 'bubbles', 'stella', 'matilda'],
+    difficulty: 'intermediate',
+    mechanicTag: 'Challenge · 2 Birds',
+    isChallenge: true,
+    bonusObjective: {
+      id: 'l7_save',
+      type: 'save_bird',
+      target: 1,
+      label: 'Clear in 1 shot',
+      reward: 4000,
+    },
+    birds: ['hal', 'bomb'],
     starThresholds: [16000, 25000, 35000],
     platforms: [
       plat(900, 240, 165, 58, 'island'),
@@ -323,11 +422,11 @@ export const LEVELS: LevelDef[] = [
       b(785, 0, 24, 162, 'wood'),
       b(870, 0, 24, 162, 'wood'),
       b(955, 0, 24, 162, 'stone'),
-      // Floating island crate stack
+      // Floating island crate stack with barrel + TNT chain
       b(852, 240, 20, 74, 'wood'),
       b(948, 240, 20, 74, 'wood'),
       b(900, 314, 134, 18, 'wood'),
-      tnt(900, 240),
+      barrel(900, 240),
       // Rear terrace hall
       b(1130, 54, 24, 120, 'wood'),
       b(1260, 54, 24, 120, 'wood'),
@@ -348,17 +447,29 @@ export const LEVELS: LevelDef[] = [
     ],
   },
 
-  // Level 8: Pinecrest Keeps (Alpine Theme!)
+  // Level 8: Advanced — Alpine Wind & Moving Cargo Platform
   {
     id: 8,
     name: 'Pinecrest Keeps',
-    subtitle: 'Crack the alpine spire keep and floating island outpost',
+    subtitle: 'Compensate for alpine headwinds and ride the moving barrel lift',
     theme: 'alpine',
+    difficulty: 'advanced',
+    mechanicTag: 'Alpine Wind',
+    wind: { forceX: -0.00026, gustAmp: 0.0001, gustSpeed: 1.05 },
+    bonusObjective: {
+      id: 'l8_ability',
+      type: 'use_ability',
+      target: 2,
+      label: 'Use 2+ special abilities',
+      reward: 3500,
+    },
     birds: ['silver', 'terence', 'blues', 'bomb'],
     starThresholds: [18000, 27000, 38000],
     platforms: [
       plat(897, 36, 175, 36, 'terrace'),
-      plat(1045, 285, 140, 54, 'island'),
+      plat(1045, 285, 140, 34, 'moving', {
+        motion: { axis: 'x', amplitude: 56, speed: 1.15, phase: 0 },
+      }),
       plat(1195, 58, 195, 58, 'terrace'),
     ],
     blocks: [
@@ -369,8 +480,8 @@ export const LEVELS: LevelDef[] = [
       b(858, 176, 20, 86, 'glass'),
       b(936, 176, 20, 86, 'glass'),
       b(897, 262, 126, 20, 'stone'),
-      // Floating mid island
-      b(1045, 285, 48, 48, 'tnt'),
+      // Moving mid cargo barrel
+      barrel(1045, 285),
       // Rear tall keep with spire caps
       b(1130, 58, 28, 128, 'stone'),
       b(1260, 58, 28, 128, 'stone'),
@@ -390,24 +501,35 @@ export const LEVELS: LevelDef[] = [
     ],
   },
 
-  // Level 9: Frostspire Citadel (King Pig!)
+  // Level 9: Advanced — Multi-Layered Citadel + Tailwind + Suspended Barrel
   {
     id: 9,
     name: 'Frostspire Citadel',
-    subtitle: 'Topple the royal frost hall and floating spire',
+    subtitle: 'Ride the tailwind through three defensive layers and a hanging barrel',
     theme: 'alpine',
+    difficulty: 'advanced',
+    mechanicTag: 'Multi-Layer Siege',
+    wind: { forceX: 0.0002, gustAmp: 0.00009, gustSpeed: 0.85 },
+    obstacles: [bumper(735, 185, 22)],
+    bonusObjective: {
+      id: 'l9_blast',
+      type: 'trigger_blast',
+      target: 3,
+      label: 'Trigger 3+ blasts',
+      reward: 3500,
+    },
     birds: ['stella', 'matilda', 'bomb', 'terence'],
     starThresholds: [21000, 31000, 43000],
     platforms: [
       plat(1080, 28, 596, 28, 'terrace'),
-      plat(920, 312, 130, 52, 'island'),
+      plat(920, 312, 130, 26, 'suspended', { anchorY: 50 }),
     ],
     blocks: [
-      // Outer glass terrace
+      // Outer glass terrace layer
       b(834, 28, 22, 102, 'glass'),
       b(924, 28, 22, 102, 'glass'),
       b(879, 130, 132, 20, 'wood'),
-      // Center stone arch
+      // Center stone arch layer
       b(1010, 28, 28, 128, 'stone'),
       b(1142, 28, 28, 128, 'stone'),
       b(1076, 156, 184, 24, 'stone'),
@@ -415,8 +537,8 @@ export const LEVELS: LevelDef[] = [
       b(1124, 180, 20, 104, 'glass'),
       b(1076, 284, 148, 22, 'wood'),
       b(1076, 306, 52, 48, 'stone', 0, 'triangle'),
-      // High island TNT drop
-      tnt(920, 312),
+      // Suspended barrel drop
+      barrel(920, 312),
       // Rear royal throne tower
       b(1224, 28, 26, 126, 'stone'),
       b(1324, 28, 26, 126, 'stone'),
@@ -436,18 +558,30 @@ export const LEVELS: LevelDef[] = [
     ],
   },
 
-  // Level 10: Grand Crown Fortress (Finale)
+  // Level 10: Advanced Challenge Finale — Grand Crown Fortress
   {
     id: 10,
     name: 'Crown Fortress',
-    subtitle: 'Bring down the grand alpine stronghold',
+    subtitle: 'Finale challenge: topple the multi-layered stronghold with 3 birds',
     theme: 'alpine',
-    birds: ['silver', 'bubbles', 'bomb', 'terence'],
+    difficulty: 'advanced',
+    mechanicTag: 'Grand Citadel',
+    isChallenge: true,
+    wind: { forceX: -0.00022, gustAmp: 0.0001, gustSpeed: 1.3 },
+    obstacles: [ironPillar(730, 0, 24, 150)],
+    bonusObjective: {
+      id: 'l10_destruct',
+      type: 'destruction_pct',
+      target: 80,
+      label: 'Destroy 80%+ of the fort',
+      reward: 5000,
+    },
+    birds: ['silver', 'bomb', 'terence'],
     starThresholds: [26000, 38000, 52000],
     platforms: [
       plat(1050, 32, 590, 32, 'terrace'),
-      plat(885, 344, 130, 42, 'island'),
-      plat(1215, 344, 130, 42, 'island'),
+      plat(885, 344, 130, 24, 'suspended', { anchorY: 50 }),
+      plat(1215, 344, 130, 24, 'suspended', { anchorY: 50 }),
     ],
     blocks: [
       // Front bastion wall
@@ -466,9 +600,9 @@ export const LEVELS: LevelDef[] = [
       b(1050, 294, 184, 22, 'stone'),
       b(1008, 316, 46, 46, 'stone', 0, 'wedge_l'),
       b(1092, 316, 46, 46, 'stone', 0, 'wedge_r'),
-      // Twin floating islands flanking the spire
-      tnt(885, 344),
-      tnt(1215, 344),
+      // Twin suspended barrel drops flanking the spire
+      barrel(885, 344),
+      barrel(1215, 344),
       // Rear royal vault
       b(1225, 32, 28, 128, 'stone'),
       b(1325, 32, 28, 128, 'stone'),
@@ -518,10 +652,12 @@ function validateProgress(raw: unknown): Record<number, LevelProgress> {
     const rawStars = entry.stars;
     const rawBestScore = entry.bestScore;
     const rawCompleted = entry.completed;
+    const rawBonusComplete = entry.bonusComplete;
 
     if (typeof rawStars !== 'number' || !Number.isFinite(rawStars)) continue;
     if (typeof rawBestScore !== 'number' || !Number.isFinite(rawBestScore)) continue;
     if (rawCompleted !== undefined && typeof rawCompleted !== 'boolean') continue;
+    if (rawBonusComplete !== undefined && typeof rawBonusComplete !== 'boolean') continue;
 
     const record: LevelProgress = {
       stars: sanitizeStars(rawStars),
@@ -529,6 +665,9 @@ function validateProgress(raw: unknown): Record<number, LevelProgress> {
     };
     if (rawCompleted !== undefined) {
       record.completed = rawCompleted;
+    }
+    if (rawBonusComplete !== undefined) {
+      record.bonusComplete = rawBonusComplete;
     }
     validated[levelId] = record;
   }
@@ -551,6 +690,7 @@ export function saveLevelProgress(
   levelId: number,
   stars: number,
   score: number,
+  bonusComplete?: boolean,
 ): Record<number, LevelProgress> {
   const current = loadProgress();
   if (!VALID_LEVEL_IDS.has(levelId)) return current;
@@ -558,11 +698,15 @@ export function saveLevelProgress(
   const safeStars = Number.isFinite(stars) ? sanitizeStars(stars) : 0;
   const safeScore = Number.isFinite(score) ? sanitizeScore(score) : 0;
   const prev = current[levelId] ?? { stars: 0, bestScore: 0 };
-  current[levelId] = {
+  const record: LevelProgress = {
     stars: Math.max(prev.stars, safeStars),
     bestScore: Math.max(prev.bestScore, safeScore),
     completed: true,
   };
+  if (prev.bonusComplete || bonusComplete) {
+    record.bonusComplete = true;
+  }
+  current[levelId] = record;
   try {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(current));
   } catch {

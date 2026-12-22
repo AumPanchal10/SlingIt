@@ -1,13 +1,17 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import {
+  Award,
+  Crosshair,
   Grid2x2,
   Maximize,
   Minimize,
   Play,
   RotateCcw,
+  Settings,
   Star,
   Volume2,
   VolumeX,
+  Wind,
   Zap,
 } from 'lucide-react';
 import { LEVELS } from '../game/levels';
@@ -28,6 +32,9 @@ interface GameHudProps {
   onTriggerAbility: () => void;
   onToggleMute: () => void;
   onToggleFullscreen: () => void;
+  onTogglePrecisionAim?: () => void;
+  onOpenSettings?: () => void;
+  reducedMotion?: boolean;
 }
 
 const CONFETTI_PIECES = [
@@ -71,6 +78,8 @@ const TARGET_LABELS: Record<PredictedTarget, { label: string; colorClass: string
   glass: { label: 'Target: Glass', colorClass: 'text-sky-300' },
   stone: { label: 'Target: Stone', colorClass: 'text-slate-200' },
   tnt: { label: 'Target: TNT', colorClass: 'text-orange-300' },
+  barrel: { label: 'Target: Barrel', colorClass: 'text-orange-400' },
+  obstacle: { label: 'Target: Bumper/Shield', colorClass: 'text-pink-300' },
   pig: { label: 'Target: Pig', colorClass: 'text-emerald-300' },
 };
 
@@ -88,6 +97,9 @@ export function GameHud({
   onTriggerAbility,
   onToggleMute,
   onToggleFullscreen,
+  onTogglePrecisionAim,
+  onOpenSettings,
+  reducedMotion = false,
 }: GameHudProps) {
   const showOverlayModal = hud.phase === 'victory' || hud.phase === 'failed';
   const modalTitleId = useId();
@@ -97,7 +109,9 @@ export function GameHud({
   const firstStarTarget = thresholds[0];
   const maxThreshold = Math.max(1, thresholds[2]);
   const bonusScore = hud.phase === 'victory' ? hud.bonusBirds * 3500 : 0;
-  const fortScore = Math.max(0, hud.score - bonusScore);
+  const objectiveBonusScore =
+    hud.phase === 'victory' && hud.bonusObjective?.achieved ? hud.bonusObjective.reward : 0;
+  const fortScore = Math.max(0, hud.score - bonusScore - objectiveBonusScore);
   const bestDisplayed = Math.max(hud.bestScore, hud.score);
 
   const blocksTotal = hud.blocksTotal ?? 0;
@@ -126,7 +140,7 @@ export function GameHud({
       return;
     }
 
-    if (prefersReducedMotion()) {
+    if (reducedMotion || prefersReducedMotion()) {
       setAnimProgress(1);
       setRevealedStars(hud.starsEarned);
       return;
@@ -157,7 +171,7 @@ export function GameHud({
       cancelAnimationFrame(rafId);
       for (const id of timers) window.clearTimeout(id);
     };
-  }, [hud.phase, hud.levelId, hud.starsEarned, hud.score]);
+  }, [hud.phase, hud.levelId, hud.starsEarned, hud.score, reducedMotion]);
 
   const displayedFort = Math.round(fortScore * animProgress);
   const displayedBonus = Math.round(bonusScore * animProgress);
@@ -251,11 +265,80 @@ export function GameHud({
                 {hud.pigsAlive}/{hud.pigsTotal}
               </span>
             </span>
+            {(hud.comboCount ?? 0) >= 2 && (
+              <>
+                <span aria-hidden="true" className="text-white/30">
+                  ·
+                </span>
+                <span className="text-amber-300 font-bold">
+                  Collapse ×{hud.comboCount}
+                </span>
+              </>
+            )}
+            {Boolean(hud.windSpeed) && Math.abs(hud.windSpeed ?? 0) > 0 && (
+              <>
+                <span aria-hidden="true" className="text-white/30">
+                  ·
+                </span>
+                <span className="inline-flex items-center gap-1 text-sky-300 font-semibold">
+                  <Wind className="h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    {(hud.windSpeed ?? 0) > 0 ? '→' : '←'} {Math.abs(hud.windSpeed ?? 0)}
+                  </span>
+                </span>
+              </>
+            )}
           </div>
+          {(hud.mechanicTag || hud.bonusObjective) && (
+            <div className="mt-1 hidden sm:flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] font-medium text-slate-300">
+              {hud.mechanicTag && (
+                <span className="text-amber-200/90 font-semibold">{hud.mechanicTag}</span>
+              )}
+              {hud.mechanicTag && hud.bonusObjective && (
+                <span aria-hidden="true" className="text-white/25">
+                  ·
+                </span>
+              )}
+              {hud.bonusObjective && (
+                <span
+                  className={`inline-flex items-center gap-1 ${
+                    hud.bonusObjective.achieved ? 'text-emerald-300 font-semibold' : 'text-slate-300'
+                  }`}
+                >
+                  <Award className="h-3 w-3 shrink-0" />
+                  <span>{hud.bonusObjective.label}</span>
+                  {hud.bonusObjective.progressText && !hud.bonusObjective.achieved && (
+                    <span className="text-slate-400 tabular-nums">
+                      ({hud.bonusObjective.progressText})
+                    </span>
+                  )}
+                </span>
+              )}
+            </div>
+          )}
         </div>
 
-        {/* Top-right: Restart · Levels · Mute · Fullscreen (>= 44px touch targets on mobile) */}
+        {/* Top-right: Precision · Restart · Levels · Mute · Fullscreen (>= 44px touch targets on mobile) */}
         <div className="pointer-events-auto flex shrink-0 items-center gap-1.5 sm:gap-2">
+          {onTogglePrecisionAim && (
+            <button
+              type="button"
+              onClick={onTogglePrecisionAim}
+              aria-pressed={Boolean(hud.precisionAim)}
+              aria-label="Toggle precision aim"
+              title="Precision Aim (P)"
+              className={`flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-xl px-2.5 sm:px-3.5 py-2 text-xs sm:text-sm font-semibold shadow-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                hud.precisionAim
+                  ? 'bg-sky-500/90 text-slate-950 border-sky-200 hover:bg-sky-400'
+                  : 'bg-slate-950/80 text-white border-white/15 hover:bg-slate-800'
+              }`}
+            >
+              <Crosshair
+                className={`h-4 w-4 ${hud.precisionAim ? 'text-slate-950' : 'text-sky-300'}`}
+              />
+              <span className="hidden sm:inline">Precision</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onRestart}
@@ -290,6 +373,18 @@ export function GameHud({
               <Volume2 className="h-4 w-4 text-white" />
             )}
           </button>
+
+          {onOpenSettings && (
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl bg-slate-950/80 text-white shadow-lg border border-white/15 hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
+              aria-label="Open settings"
+              title="Settings"
+            >
+              <Settings className="h-4 w-4 text-amber-300" />
+            </button>
+          )}
 
           <button
             type="button"
@@ -326,6 +421,7 @@ export function GameHud({
             <div className="mb-1 flex items-center justify-between text-xs font-semibold tabular-nums">
               <span className="text-amber-300">
                 {hud.aimSource === 'hand' ? 'Hand Power' : 'Power'} {hud.powerPct}%
+                {hud.precisionAim ? ' · Fine' : ''}
               </span>
               <span className="text-slate-300">Angle {hud.pitchDeg}°</span>
             </div>
@@ -352,12 +448,12 @@ export function GameHud({
           </div>
         )}
 
-        {/* Airborne Special Ability CTA styled to active bird */}
+        {/* Airborne Special Ability CTA & activation feedback styled to active bird */}
         {hud.abilityReady && hud.activeBird && (
           <button
             type="button"
             onClick={onTriggerAbility}
-            className={`pointer-events-auto font-display flex min-h-[48px] items-center gap-2 rounded-2xl bg-gradient-to-b px-5 py-2.5 text-sm sm:text-base font-bold shadow-xl border-b-4 hover:brightness-105 active:translate-y-0.5 transition-all cursor-pointer whitespace-nowrap ${ABILITY_BUTTON_STYLES[hud.activeBird]}`}
+            className={`pointer-events-auto font-display flex min-h-[48px] items-center gap-2 rounded-2xl bg-gradient-to-b px-5 py-2.5 text-sm sm:text-base font-bold shadow-xl border-b-4 hover:brightness-105 active:translate-y-0.5 transition-all cursor-pointer whitespace-nowrap ${reducedMotion ? '' : 'animate-pulse'} ${ABILITY_BUTTON_STYLES[hud.activeBird]}`}
           >
             <Zap className="h-4 w-4 shrink-0 fill-current" />
             <span>
@@ -365,6 +461,30 @@ export function GameHud({
               {BIRD_META[hud.activeBird].abilityLabel}
             </span>
           </button>
+        )}
+
+        {!hud.abilityReady && hud.abilityState === 'active' && hud.activeBird && (
+          <div className="pointer-events-none flex min-w-[180px] flex-col items-center gap-1 rounded-2xl bg-slate-950/88 px-4 py-2 text-white shadow-xl border border-amber-300/45 backdrop-blur-sm">
+            <div className="font-display flex items-center gap-1.5 text-sm font-bold tracking-wide text-amber-300 whitespace-nowrap">
+              <Zap className="h-3.5 w-3.5 fill-current" />
+              <span>{hud.abilityCallout || BIRD_META[hud.activeBird].abilityLabel}</span>
+            </div>
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+              <div
+                className="h-full rounded-full transition-[width] duration-75"
+                style={{
+                  width: `${hud.abilityFeedbackPct ?? 0}%`,
+                  backgroundColor: BIRD_META[hud.activeBird].accent,
+                }}
+              />
+            </div>
+          </div>
+        )}
+
+        {!hud.abilityReady && hud.abilityState === 'used' && hud.activeBird && (
+          <div className="pointer-events-none rounded-xl bg-slate-950/65 px-3 py-1 text-[11px] font-semibold text-slate-300 border border-white/10 whitespace-nowrap">
+            {BIRD_META[hud.activeBird].abilityLabel} used
+          </div>
         )}
 
         {/* Flock dock with character portraits */}
@@ -439,7 +559,7 @@ export function GameHud({
           )}
 
           {/* Celebratory confetti burst on victory with >= 1 star */}
-          {hud.phase === 'victory' && hud.starsEarned >= 1 && (
+          {hud.phase === 'victory' && hud.starsEarned >= 1 && !reducedMotion && (
             <div className="pointer-events-none fixed inset-0 overflow-hidden">
               {CONFETTI_PIECES.map((c, idx) => (
                 <span
@@ -628,6 +748,27 @@ export function GameHud({
                       +{displayedBonus.toLocaleString()}
                     </span>
                   </div>
+                  {hud.bonusObjective && (
+                    <div className="flex items-center justify-between text-slate-300">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Award
+                          className={`h-4 w-4 ${
+                            hud.bonusObjective.achieved ? 'text-emerald-300' : 'text-slate-500'
+                          }`}
+                        />
+                        <span className="truncate max-w-[200px]">{hud.bonusObjective.label}</span>
+                      </span>
+                      <span
+                        className={`font-semibold ${
+                          hud.bonusObjective.achieved ? 'text-emerald-300' : 'text-slate-500'
+                        }`}
+                      >
+                        {hud.bonusObjective.achieved
+                          ? `+${Math.round(objectiveBonusScore * animProgress).toLocaleString()}`
+                          : 'Missed'}
+                      </span>
+                    </div>
+                  )}
                   <div className="mt-1 flex items-baseline justify-between border-t border-white/10 pt-2">
                     <span className="text-xs font-semibold text-slate-300">Total Score</span>
                     <span

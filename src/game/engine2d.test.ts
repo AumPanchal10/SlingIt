@@ -154,9 +154,13 @@ describe('FeatherFling2DEngine gameplay & loop guarantees', () => {
 
     // Drag from slingshot anchor backward (screen coords via worldToScreen fallback)
     const internal = engine as unknown as {
-      worldToScreen: (wx: number, wy: number) => { x: number; y: number };
+      worldToScreenX: (wx: number) => number;
+      worldToScreenY: (wy: number) => number;
     };
-    const slingScreen = internal.worldToScreen(250, 486);
+    const slingScreen = {
+      x: internal.worldToScreenX(250),
+      y: internal.worldToScreenY(486),
+    };
 
     canvas!.dispatchEvent(
       new MouseEvent('pointerdown', {
@@ -251,18 +255,20 @@ describe('FeatherFling2DEngine gameplay & loop guarantees', () => {
         body: { velocity: { x: number; y: number } };
       };
       launchBird: () => void;
-      isAiming: boolean;
-      pouchX: number;
-      pouchY: number;
-      launchVx: number;
-      launchVy: number;
+      input: {
+        isAiming: boolean;
+        pouchX: number;
+        pouchY: number;
+        launchVx: number;
+        launchVy: number;
+      };
     };
 
-    internal.isAiming = true;
-    internal.pouchX = 180;
-    internal.pouchY = 510;
-    internal.launchVx = 12;
-    internal.launchVy = -6;
+    internal.input.isAiming = true;
+    internal.input.pouchX = 180;
+    internal.input.pouchY = 510;
+    internal.input.launchVx = 12;
+    internal.input.launchVy = -6;
     internal.launchBird();
 
     expect(lastHud.phase).toBe('launched');
@@ -310,5 +316,36 @@ describe('FeatherFling2DEngine gameplay & loop guarantees', () => {
 
     engine.dispose();
   });
+
+  it('scales adaptive particle budget on slow frames and disposes cleanly across cycles', () => {
+    const engine = createEngine();
+    engine.loadLevel(1, 'aiming');
+
+    // Simulate sustained slow frames (> 24ms) to trigger adaptive particle budget scaling
+    for (let i = 0; i < 45; i++) {
+      flushOneFrame(42);
+    }
+    const slowedSnap = engine.getPerformanceSnapshot();
+    expect(slowedSnap.adaptiveFactor).toBeLessThan(1.0);
+    expect(slowedSnap.inputBound).toBe(true);
+
+    // Cycle through multiple levels & restarts to confirm no entity/pool leak
+    for (let i = 0; i < 5; i++) {
+      engine.loadLevel((i % 10) + 1, 'aiming');
+    }
+    const afterCycles = engine.getPerformanceSnapshot();
+    expect(afterCycles.pool.activeParticles).toBe(0);
+    expect(afterCycles.blocks).toBeGreaterThan(0);
+
+    engine.dispose();
+    const disposedSnap = engine.getPerformanceSnapshot();
+    expect(disposedSnap.inputBound).toBe(false);
+    expect(disposedSnap.blocks).toBe(0);
+    expect(disposedSnap.pigs).toBe(0);
+    expect(disposedSnap.pool.activeParticles).toBe(0);
+    expect(disposedSnap.collisions.flushCount).toBe(0);
+    expect(rafQueue.size).toBe(0);
+  });
 });
+
 

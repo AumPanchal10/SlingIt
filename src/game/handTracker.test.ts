@@ -235,4 +235,173 @@ describe('HandTracker initialization & lifecycle', () => {
     expect(tracker.getStatus()).toBe('idle');
     tracker.dispose();
   });
+
+  it('falls back to CPU when GPU fails, cleans up any partial GPU resource, and closes the CPU model only once', async () => {
+    const stream1 = createFakeStream();
+    const getUserMedia = vi.fn().mockResolvedValue(stream1.stream);
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getUserMedia },
+    });
+
+    const partialGpuClose = vi.fn();
+    const partialGpuError = Object.assign(new Error('WebGL delegate failed'), {
+      close: partialGpuClose,
+    });
+    const cpuLandmarker = {
+      detectForVideo: vi.fn(() => ({ landmarks: [] })),
+      close: vi.fn(),
+    };
+
+    mediaPipeMocks.forVisionTasks.mockResolvedValue({ wasm: true });
+    mediaPipeMocks.createFromOptions
+      .mockRejectedValueOnce(partialGpuError)
+      .mockResolvedValueOnce(cpuLandmarker);
+
+    const tracker = new HandTracker({});
+    const fakeVideo = createFakeVideoElement();
+    tracker.attachElements(fakeVideo, null);
+
+    await tracker.start();
+
+    expect(mediaPipeMocks.createFromOptions).toHaveBeenCalledTimes(2);
+    expect(mediaPipeMocks.createFromOptions.mock.calls[0]?.[1]?.baseOptions?.delegate).toBe('GPU');
+    expect(mediaPipeMocks.createFromOptions.mock.calls[1]?.[1]?.baseOptions?.delegate).toBe('CPU');
+    expect(partialGpuClose).toHaveBeenCalledTimes(1);
+    expect(tracker.getStatus()).toBe('active');
+
+    // Repeated dispose calls must close the model exactly once
+    tracker.dispose();
+    tracker.dispose();
+    expect(cpuLandmarker.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('shares the in-flight GPU->CPU fallback across stop and immediate restart', async () => {
+    const stream1 = createFakeStream();
+    const stream2 = createFakeStream();
+    const getUserMedia = vi
+      .fn()
+      .mockResolvedValueOnce(stream1.stream)
+      .mockResolvedValueOnce(stream2.stream);
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getUserMedia },
+    });
+
+    const gpuDeferred = createDeferred<{ detectForVideo: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn> }>();
+    const cpuDeferred = createDeferred<{ detectForVideo: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn> }>();
+    const cpuLandmarker = {
+      detectForVideo: vi.fn(() => ({ landmarks: [] })),
+      close: vi.fn(),
+    };
+
+    mediaPipeMocks.forVisionTasks.mockResolvedValue({ wasm: true });
+    mediaPipeMocks.createFromOptions
+      .mockReturnValueOnce(gpuDeferred.promise)
+      .mockReturnValueOnce(cpuDeferred.promise);
+
+    const statusEvents: CameraStatus[] = [];
+    const tracker = new HandTracker({
+      onStatus: (status) => statusEvents.push(status),
+    });
+    const fakeVideo = createFakeVideoElement();
+    tracker.attachElements(fakeVideo, null);
+
+    // 1. Start session 1 -> GPU init begins
+    const firstStart = tracker.start();
+    await vi.waitFor(() => {
+      expect(tracker.getStatus()).toBe('loading_model');
+    });
+
+    // 2. Stop session 1 and immediately start session 2
+    tracker.stop();
+    const secondStart = tracker.start();
+    await vi.waitFor(() => {
+      expect(getUserMedia).toHaveBeenCalledTimes(2);
+      expect(tracker.getStatus()).toBe('loading_model');
+    });
+
+    // 3. GPU fails -> CPU fallback runs on the same shared model load
+    gpuDeferred.reject(new Error('GPU init failed'));
+    await vi.waitFor(() => {
+      expect(mediaPipeMocks.createFromOptions).toHaveBeenCalledTimes(2);
+    });
+    expect(mediaPipeMocks.forVisionTasks).toHaveBeenCalledTimes(1);
+
+    // 4. CPU succeeds -> only session 2 activates
+    cpuDeferred.resolve(cpuLandmarker);
+    await Promise.all([firstStart, secondStart]);
+
+    expect(stream1.stop).toHaveBeenCalledTimes(1);
+    expect(stream2.stop).not.toHaveBeenCalled();
+    expect(fakeVideo.srcObject).toBe(stream2.stream);
+    expect(tracker.getStatus()).toBe('active');
+    expect(statusEvents.filter((s) => s === 'active')).toHaveLength(1);
+
+    tracker.dispose();
+    expect(cpuLandmarker.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips CPU fallback if disposed during GPU initialization', async () => {
+    const stream1 = createFakeStream();
+    const getUserMedia = vi.fn().mockResolvedValue(stream1.stream);
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getUserMedia },
+    });
+
+    const gpuDeferred = createDeferred<never>();
+    mediaPipeMocks.forVisionTasks.mockResolvedValue({ wasm: true });
+    mediaPipeMocks.createFromOptions.mockReturnValueOnce(gpuDeferred.promise);
+
+    const tracker = new HandTracker({});
+    const startPromise = tracker.start();
+
+    await vi.waitFor(() => {
+      expect(tracker.getStatus()).toBe('loading_model');
+    });
+
+    tracker.dispose();
+    gpuDeferred.reject(new Error('GPU failed after dispose'));
+    await startPromise;
+
+    expect(mediaPipeMocks.createFromOptions).toHaveBeenCalledTimes(1);
+    expect(stream1.stop).toHaveBeenCalled();
+  });
+
+  it('closes a late-resolving CPU fallback landmarker exactly once if disposed during CPU initialization', async () => {
+    const stream1 = createFakeStream();
+    const getUserMedia = vi.fn().mockResolvedValue(stream1.stream);
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getUserMedia },
+    });
+
+    const cpuDeferred = createDeferred<{ detectForVideo: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn> }>();
+    const lateCpuLandmarker = {
+      detectForVideo: vi.fn(),
+      close: vi.fn(),
+    };
+
+    mediaPipeMocks.forVisionTasks.mockResolvedValue({ wasm: true });
+    mediaPipeMocks.createFromOptions
+      .mockRejectedValueOnce(new Error('GPU unavailable'))
+      .mockReturnValueOnce(cpuDeferred.promise);
+
+    const tracker = new HandTracker({});
+    const startPromise = tracker.start();
+
+    await vi.waitFor(() => {
+      expect(mediaPipeMocks.createFromOptions).toHaveBeenCalledTimes(2);
+    });
+
+    tracker.dispose();
+    tracker.dispose();
+    cpuDeferred.resolve(lateCpuLandmarker);
+    await startPromise;
+
+    expect(stream1.stop).toHaveBeenCalled();
+    expect(lateCpuLandmarker.close).toHaveBeenCalledTimes(1);
+    expect(tracker.getStatus()).toBe('idle');
+  });
 });

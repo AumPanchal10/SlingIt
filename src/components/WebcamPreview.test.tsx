@@ -31,8 +31,10 @@ describe('WebcamPreview component', () => {
 
     const videoBefore = container.querySelector('video');
     const canvasBefore = container.querySelector('canvas');
+    const previewContainer = videoBefore?.closest('div[aria-hidden]') ?? null;
     expect(videoBefore).toBeInTheDocument();
     expect(canvasBefore).toBeInTheDocument();
+    expect(previewContainer).not.toHaveAttribute('inert');
 
     await user.click(screen.getByRole('button', { name: /hide webcam preview/i }));
 
@@ -43,10 +45,17 @@ describe('WebcamPreview component', () => {
     expect(expandBtn).toBeInTheDocument();
     expect(container.querySelector('video')).toBe(videoBefore);
     expect(container.querySelector('canvas')).toBe(canvasBefore);
+    expect(previewContainer).toHaveAttribute('aria-hidden', 'true');
+    expect(previewContainer).toHaveAttribute('inert');
 
     // onAttach should NOT have been called with null during collapse
     expect(onAttach).toHaveBeenCalledWith(videoBefore, canvasBefore);
     expect(onAttach).not.toHaveBeenCalledWith(null, null);
+
+    // Re-expanding removes inert so controls become interactive again
+    await user.click(expandBtn);
+    expect(previewContainer).toHaveAttribute('aria-hidden', 'false');
+    expect(previewContainer).not.toHaveAttribute('inert');
   });
 
   it('shows mouse-active fallback and retry button when camera permission is denied', async () => {

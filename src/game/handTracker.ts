@@ -51,9 +51,17 @@ export class HandTracker {
   private rafId = 0;
   private lastVideoTime = -1;
   private running = false;
+
+  // Camera-session lifecycle (tracks active webcam getUserMedia/stream/loop session)
   private initPromise: Promise<void> | null = null;
-  private landmarkerPromise: Promise<HandLandmarker> | null = null;
   private sessionId = 0;
+  private releasedStreams = new WeakSet<MediaStream>();
+
+  // Model lifecycle (explicitly decoupled from camera sessions; shared across restarts)
+  private modelState: 'unloaded' | 'loading' | 'ready' | 'disposed' = 'unloaded';
+  private modelGeneration = 0;
+  private landmarkerPromise: Promise<HandLandmarker> | null = null;
+  private closedLandmarkers = new WeakSet<HandLandmarker>();
   private disposed = false;
 
   // Smoothed state
@@ -134,7 +142,8 @@ export class HandTracker {
   private releaseStream(target?: MediaStream | null): void {
     const isCurrentStream = !target || target === this.stream;
     const stream = target ?? this.stream;
-    if (stream) {
+    if (stream && !this.releasedStreams.has(stream)) {
+      this.releasedStreams.add(stream);
       for (const track of stream.getTracks()) {
         track.removeEventListener('ended', this.handleTrackEnded);
         track.stop();
@@ -142,6 +151,8 @@ export class HandTracker {
       if (isCurrentStream) {
         this.stream = null;
       }
+    } else if (stream && isCurrentStream) {
+      this.stream = null;
     }
     if (isCurrentStream && this.video) {
       this.video.srcObject = null;
@@ -185,18 +196,50 @@ export class HandTracker {
     return promise;
   }
 
+  private isModelGenerationActive(generation: number): boolean {
+    return !this.disposed && this.modelState === 'loading' && this.modelGeneration === generation;
+  }
+
+  private closeLandmarkerOnce(target: HandLandmarker | null | undefined): void {
+    if (!target || typeof target.close !== 'function') return;
+    if (this.closedLandmarkers.has(target)) return;
+    this.closedLandmarkers.add(target);
+    try {
+      target.close();
+    } catch {
+      // ignore close errors on already-torn-down or partially initialized delegates
+    }
+  }
+
+  private closeIfLandmarkerLike(value: unknown): void {
+    if (
+      value &&
+      typeof value === 'object' &&
+      'close' in value &&
+      typeof (value as { close?: unknown }).close === 'function'
+    ) {
+      this.closeLandmarkerOnce(value as HandLandmarker);
+    }
+  }
+
   private ensureLandmarker(): Promise<HandLandmarker> {
-    if (this.landmarker) {
+    if (this.disposed || this.modelState === 'disposed') {
+      return Promise.reject(new Error('HandTracker model disposed'));
+    }
+    if (this.modelState === 'ready' && this.landmarker) {
       return Promise.resolve(this.landmarker);
     }
     if (this.landmarkerPromise) {
       return this.landmarkerPromise;
     }
 
+    const generation = ++this.modelGeneration;
+    this.modelState = 'loading';
+
     const loadPromise = (async () => {
       const vision = await FilesetResolver.forVisionTasks(WASM_CDN);
-      if (this.disposed) {
-        throw new Error('HandTracker disposed');
+      if (!this.isModelGenerationActive(generation)) {
+        throw new Error('HandTracker model load aborted');
       }
 
       let created: HandLandmarker;
@@ -212,40 +255,56 @@ export class HandTracker {
           minHandPresenceConfidence: 0.55,
           minTrackingConfidence: 0.5,
         });
-      } catch {
-        if (this.disposed) {
-          throw new Error('HandTracker disposed');
+      } catch (gpuErr) {
+        // Ensure a failed GPU attempt cannot leak a partially initialized resource
+        this.closeIfLandmarkerLike(gpuErr);
+        if (!this.isModelGenerationActive(generation)) {
+          throw new Error('HandTracker model load aborted');
         }
+
         // Graceful fallback to CPU delegate for laptops/VMs without WebGL delegate support
-        created = await HandLandmarker.createFromOptions(vision, {
-          baseOptions: {
-            modelAssetPath: MODEL_URL,
-            delegate: 'CPU',
-          },
-          runningMode: 'VIDEO',
-          numHands: 1,
-          minHandDetectionConfidence: 0.5,
-          minHandPresenceConfidence: 0.5,
-          minTrackingConfidence: 0.5,
-        });
+        try {
+          created = await HandLandmarker.createFromOptions(vision, {
+            baseOptions: {
+              modelAssetPath: MODEL_URL,
+              delegate: 'CPU',
+            },
+            runningMode: 'VIDEO',
+            numHands: 1,
+            minHandDetectionConfidence: 0.5,
+            minHandPresenceConfidence: 0.5,
+            minTrackingConfidence: 0.5,
+          });
+        } catch (cpuErr) {
+          this.closeIfLandmarkerLike(cpuErr);
+          throw cpuErr;
+        }
       }
 
-      if (this.disposed) {
-        created.close();
-        throw new Error('HandTracker disposed');
+      if (!this.isModelGenerationActive(generation)) {
+        this.closeLandmarkerOnce(created);
+        throw new Error('HandTracker model load aborted');
       }
       if (this.landmarker && this.landmarker !== created) {
-        created.close();
+        this.closeLandmarkerOnce(created);
         return this.landmarker;
       }
 
       this.landmarker = created;
+      this.modelState = 'ready';
       return created;
-    })().finally(() => {
-      if (this.landmarkerPromise === loadPromise) {
-        this.landmarkerPromise = null;
-      }
-    });
+    })()
+      .catch((err: unknown) => {
+        if (this.modelGeneration === generation && this.modelState === 'loading' && !this.disposed) {
+          this.modelState = 'unloaded';
+        }
+        throw err;
+      })
+      .finally(() => {
+        if (this.landmarkerPromise === loadPromise) {
+          this.landmarkerPromise = null;
+        }
+      });
 
     this.landmarkerPromise = loadPromise;
     return loadPromise;
@@ -349,13 +408,15 @@ export class HandTracker {
   }
 
   public dispose(): void {
+    if (this.disposed) return;
     this.disposed = true;
+    this.modelState = 'disposed';
+    this.modelGeneration++;
     this.landmarkerPromise = null;
     this.stop();
-    if (this.landmarker) {
-      this.landmarker.close();
-      this.landmarker = null;
-    }
+    const model = this.landmarker;
+    this.landmarker = null;
+    this.closeLandmarkerOnce(model);
   }
 
   private clearOverlay(): void {

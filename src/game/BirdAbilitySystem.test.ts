@@ -20,12 +20,13 @@ function makeContext(world: Matter.World): BirdAbilityContext {
 }
 
 describe('BirdAbilitySystem', () => {
-  it('activates Chuck superspeed dash once and ignores Red or repeated triggers', () => {
+  it('activates Red Battle Cry and Chuck superspeed dash once while ignoring repeated triggers', () => {
     const engine = Matter.Engine.create();
     const ctx = makeContext(engine.world);
     const system = new BirdAbilitySystem();
 
     const redBody = Matter.Bodies.circle(0, 0, 22);
+    Matter.Body.setVelocity(redBody, { x: 10, y: -2 });
     const red: ActiveBirdEntity = {
       type: 'red',
       body: redBody,
@@ -33,7 +34,10 @@ describe('BirdAbilitySystem', () => {
       visible: true,
       autoBoomTimer: -1,
     };
-    expect(system.isAbilityReady('launched', red)).toBe(false);
+    expect(system.isAbilityReady('launched', red)).toBe(true);
+    expect(system.tryActivate('launched', red, ctx)).toBe(true);
+    expect(red.abilityUsed).toBe(true);
+    expect(ctx.applyRadialPush).toHaveBeenCalledWith(0, 0, 156, 0.22, 0.08, 22, false);
     expect(system.tryActivate('launched', red, ctx)).toBe(false);
 
     const chuckBody = Matter.Bodies.circle(100, 100, 20);
@@ -51,10 +55,10 @@ describe('BirdAbilitySystem', () => {
     expect(chuck.abilityUsed).toBe(true);
     expect(chuck.body.velocity.x).toBeGreaterThanOrEqual(21);
     expect(ctx.spawnStreak).toHaveBeenCalled();
-    expect(ctx.addPopupScore).toHaveBeenCalledTimes(1);
+    expect(ctx.addPopupScore).toHaveBeenCalledTimes(2);
 
     expect(system.tryActivate('launched', chuck, ctx)).toBe(false);
-    expect(ctx.addPopupScore).toHaveBeenCalledTimes(1);
+    expect(ctx.addPopupScore).toHaveBeenCalledTimes(2);
 
     Matter.Engine.clear(engine);
   });
@@ -188,7 +192,20 @@ describe('BirdAbilitySystem', () => {
     };
     expect(system.tryActivate('launched', silver, ctx)).toBe(true);
     expect(silver.slamActive).toBe(true);
-    expect(silver.body.velocity.y).toBe(22);
+    expect(silver.body.velocity.y).toBeLessThan(0);
+    system.tickLoopDive(silver, 0.25, ctx);
+    expect(silver.loopDone).toBe(true);
+    expect(silver.body.velocity.y).toBeGreaterThan(20);
+
+    // Distinct flight trails & launch FX per character
+    expect(system.getTrailStyle(stella)).toBe('bubble');
+    expect(system.getTrailStyle(hal)).toBe('feather');
+    expect(system.getTrailStyle(bubbles)).toBe('bubble');
+    expect(system.getTrailStyle(silver)).toBe('dash');
+    expect(system.getTrailStyle(terence)).toBe('ring');
+
+    system.spawnLaunchFX('stella', 250, 480, 16, -8, 0.8, ctx);
+    expect(ctx.spawnBurst).toHaveBeenCalledWith(250, 480, '#f9a8d4', 7, 'bubble', expect.any(Number));
 
     Matter.Engine.clear(engine);
   });

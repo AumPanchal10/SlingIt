@@ -1,12 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CharacterSelect } from './components/CharacterSelect';
 import { GameHud } from './components/GameHud';
+import { SettingsModal } from './components/SettingsModal';
 import { StartMenu } from './components/StartMenu';
 import { WebcamPreview } from './components/WebcamPreview';
 import { soundEngine } from './game/audio';
 import { FeatherFling2DEngine } from './game/engine2d';
 import { HandTracker } from './game/handTracker';
 import { loadProgress } from './game/levels';
+import {
+  loadSettings,
+  resetSettings,
+  saveSettings,
+  type GameSettings,
+} from './game/settings';
 import type {
   BirdType,
   CameraStatus,
@@ -58,6 +65,8 @@ export default function App() {
   const [showOverlay, setShowOverlay] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [customizingLevelId, setCustomizingLevelId] = useState<number | null>(null);
+  const [settings, setSettings] = useState<GameSettings>(() => loadSettings());
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [characterSelectReturnTo, setCharacterSelectReturnTo] = useState<'menu' | 'level_select'>(
     'menu',
   );
@@ -73,6 +82,7 @@ export default function App() {
         setProgress(loadProgress());
       }
     });
+    engine.applySettings(loadSettings());
     engineRef.current = engine;
 
     const tracker = new HandTracker({
@@ -102,7 +112,14 @@ export default function App() {
       } else if (e.key === 'r' || e.key === 'R') {
         eng.restartLevel();
       } else if (e.key === 'm' || e.key === 'M') {
-        soundEngine.toggleMute();
+        const nextMuted = soundEngine.toggleMute();
+        setSettings((prev) => {
+          const updated = { ...prev, masterMuted: nextMuted };
+          saveSettings(updated);
+          return updated;
+        });
+      } else if (e.key === 'p' || e.key === 'P') {
+        eng.togglePrecisionAim();
       } else if (e.key === 'Escape') {
         eng.resetAim();
       }
@@ -118,6 +135,13 @@ export default function App() {
       engineRef.current = null;
     };
   }, []);
+
+  // Keep engine, audio, and reduced-motion DOM attribute synchronized with settings
+  useEffect(() => {
+    document.documentElement.dataset.reducedMotion = settings.reducedMotion ? 'true' : 'false';
+    engineRef.current?.applySettings(settings);
+    saveSettings(settings);
+  }, [settings]);
 
   const handleAttachWebcam = useCallback(
     (video: HTMLVideoElement | null, overlay: HTMLCanvasElement | null) => {
@@ -199,7 +223,13 @@ export default function App() {
   const handleToggleMute = useCallback(() => {
     soundEngine.unlock();
     const muted = soundEngine.toggleMute();
+    setSettings((prev) => ({ ...prev, masterMuted: muted }));
     setHud((prev) => ({ ...prev, muted }));
+  }, []);
+
+  const handleResetSettings = useCallback(() => {
+    const fresh = resetSettings();
+    setSettings(fresh);
   }, []);
 
   const showMenu = hud.phase === 'menu' || hud.phase === 'level_select';
@@ -237,6 +267,7 @@ export default function App() {
           onCustomizeLevel={(levelId) => handleOpenCharacterSelect(levelId, 'level_select')}
           onBackToMenu={() => engineRef.current?.openMenu()}
           onToggleFullscreen={handleToggleFullscreen}
+          onOpenSettings={() => setSettingsOpen(true)}
         />
       )}
 
@@ -255,6 +286,9 @@ export default function App() {
             onTriggerAbility={() => engineRef.current?.triggerBirdAbility()}
             onToggleMute={handleToggleMute}
             onToggleFullscreen={handleToggleFullscreen}
+            onTogglePrecisionAim={() => engineRef.current?.togglePrecisionAim()}
+            onOpenSettings={() => setSettingsOpen(true)}
+            reducedMotion={settings.reducedMotion}
           />
 
           {/* Compact Webcam Hand Tracking Preview (tucked beneath top bar on phones) */}
@@ -273,6 +307,16 @@ export default function App() {
             />
           </div>
         </>
+      )}
+
+      {/* Global Settings Modal */}
+      {settingsOpen && (
+        <SettingsModal
+          settings={settings}
+          onChange={setSettings}
+          onReset={handleResetSettings}
+          onClose={() => setSettingsOpen(false)}
+        />
       )}
     </div>
   );

@@ -24,9 +24,22 @@ export type BirdType =
 
 export type PigType = 'scout' | 'guard' | 'king';
 
-export type BlockMaterial = 'wood' | 'glass' | 'stone' | 'tnt';
+export type BlockMaterial = 'wood' | 'glass' | 'stone' | 'tnt' | 'barrel';
 
 export type BlockShape = 'rect' | 'triangle' | 'wedge_l' | 'wedge_r';
+
+export type DifficultyTier = 'easy' | 'intermediate' | 'advanced';
+
+export type PlatformKind = 'island' | 'terrace' | 'moving' | 'suspended';
+
+export type ObstacleKind = 'bumper' | 'iron_pillar';
+
+export type BonusObjectiveType =
+  | 'save_bird'
+  | 'destruction_pct'
+  | 'trigger_blast'
+  | 'use_ability'
+  | 'one_shot';
 
 export type GestureKind = 'none' | 'point' | 'pinch' | 'pull' | 'open_palm';
 
@@ -51,6 +64,13 @@ export interface BlockDef {
   shape?: BlockShape;
 }
 
+export interface PlatformMotion {
+  axis: 'x' | 'y';
+  amplitude: number;
+  speed: number;
+  phase?: number;
+}
+
 export interface PlatformDef {
   /** Center X in 2D world pixels */
   x: number;
@@ -58,7 +78,34 @@ export interface PlatformDef {
   topY: number;
   w: number;
   h: number;
-  kind: 'island' | 'terrace';
+  kind: PlatformKind;
+  motion?: PlatformMotion;
+  /** Top anchor Y for suspended cables (defaults to 40) */
+  anchorY?: number;
+}
+
+export interface ObstacleDef {
+  x: number;
+  y: number;
+  kind: ObstacleKind;
+  r?: number;
+  w?: number;
+  h?: number;
+}
+
+export interface WindConfig {
+  /** Base horizontal acceleration applied per fixed step (positive = right, negative = left) */
+  forceX: number;
+  gustAmp?: number;
+  gustSpeed?: number;
+}
+
+export interface BonusObjectiveDef {
+  id: string;
+  type: BonusObjectiveType;
+  target: number;
+  label: string;
+  reward: number;
 }
 
 export interface PigDef {
@@ -72,6 +119,12 @@ export interface LevelDef {
   name: string;
   subtitle: string;
   theme: ThemeId;
+  difficulty: DifficultyTier;
+  mechanicTag: string;
+  isChallenge?: boolean;
+  wind?: WindConfig;
+  obstacles?: ObstacleDef[];
+  bonusObjective?: BonusObjectiveDef;
   birds: BirdType[];
   platforms?: PlatformDef[];
   blocks: BlockDef[];
@@ -139,11 +192,11 @@ export const BIRD_META: Record<BirdType, BirdMeta> = {
     role: 'Flock Leader',
     color: '#ef4444',
     accent: '#fca5a5',
-    abilityLabel: 'Balanced shot',
+    abilityLabel: 'Battle cry',
     abilityDescription:
-      'The short-tempered, leadership-driven red bird who anchors the flock with a steady arc and strong impact.',
+      'The short-tempered leader unleashes a sonic battle cry mid-air, jolting nearby structures and cracking glass.',
     bestAgainst: 'Wood & Balanced Forts',
-    stats: { power: 3, speed: 3, blast: 1, weight: 3 },
+    stats: { power: 3, speed: 3, blast: 2, weight: 3 },
     density: 0.0046,
     radius: 22,
   },
@@ -288,7 +341,16 @@ export const PIG_STATS: Record<PigType, PigStats> = {
   king: { radius: 30, hp: 64, score: 8000, density: 0.0038 },
 };
 
-export type PredictedTarget = 'none' | 'ground' | 'wood' | 'glass' | 'stone' | 'tnt' | 'pig';
+export type PredictedTarget =
+  | 'none'
+  | 'ground'
+  | 'wood'
+  | 'glass'
+  | 'stone'
+  | 'tnt'
+  | 'barrel'
+  | 'obstacle'
+  | 'pig';
 
 export interface GameHudSnapshot {
   phase: GamePhase;
@@ -323,12 +385,28 @@ export interface GameHudSnapshot {
   abilitiesUsed?: number;
   predictedTarget?: PredictedTarget;
   shotFeedback?: string;
+  abilityState?: 'none' | 'ready' | 'active' | 'used';
+  abilityCallout?: string;
+  abilityFeedbackPct?: number;
+  precisionAim?: boolean;
+  comboCount?: number;
+  difficulty?: DifficultyTier;
+  mechanicTag?: string;
+  isChallenge?: boolean;
+  windSpeed?: number;
+  bonusObjective?: {
+    label: string;
+    achieved: boolean;
+    reward: number;
+    progressText?: string;
+  };
 }
 
 export interface LevelProgress {
   stars: number;
   bestScore: number;
   completed?: boolean;
+  bonusComplete?: boolean;
 }
 
 export const WORLD_2D = {

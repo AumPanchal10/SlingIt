@@ -44,4 +44,45 @@ describe('GameStateManager', () => {
     manager.loadLevelState(1, 'launched');
     expect(manager.evaluateShotEnd(0.9, 1, 0, true, false, false, 0)).toBe('failed');
   });
+
+  it('adds challenge reward, persists accuracy, and preserves best records on replay', () => {
+    const manager = new GameStateManager();
+    manager.loadLevelState(2, 'launched');
+    manager.addScore(14000);
+
+    const win = manager.finishVictory(1, false, 0, 72, 2, {
+      accuracyPct: 80,
+      challengeMode: true,
+      challengeReward: 3000,
+    });
+    expect(win.alreadyVictory).toBe(false);
+    // 14000 + 3500 (1 bird) + 3000 (challenge) = 20500
+    expect(manager.score).toBe(20500);
+    expect(manager.challengeComplete).toBe(true);
+    expect(manager.challengeBestScore).toBe(20500);
+    expect(manager.bestAccuracyPct).toBe(80);
+
+    const saved = loadProgress();
+    expect(saved[2]).toMatchObject({
+      bestScore: 20500,
+      bestAccuracyPct: 80,
+      challengeComplete: true,
+      challengeBestScore: 20500,
+    });
+
+    // Replay in standard mode with lower score & accuracy preserves challenge completion & best accuracy
+    manager.loadLevelState(2, 'launched');
+    manager.addScore(8000);
+    const replay = manager.finishVictory(0, false, 0, 40, 3, {
+      accuracyPct: 33,
+      challengeMode: false,
+    });
+    expect(replay.isNewBest).toBe(false);
+    expect(loadProgress()[2]).toMatchObject({
+      bestScore: 20500,
+      bestAccuracyPct: 80,
+      challengeComplete: true,
+      challengeBestScore: 20500,
+    });
+  });
 });

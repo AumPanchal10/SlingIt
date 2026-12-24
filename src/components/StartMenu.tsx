@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import {
   ArrowLeft,
   Award,
+  BookOpen,
   Camera,
   Flame,
   Grid2x2,
@@ -18,6 +19,7 @@ import {
   BIRD_META,
   type DifficultyTier,
   type LevelProgress,
+  type LevelRank,
   type ThemeId,
 } from '../game/types';
 import { BirdPortrait } from './CharacterPortraits';
@@ -56,6 +58,13 @@ const THEME_ACCENT_TEXT: Record<ThemeId, string> = {
   alpine: 'text-sky-300',
 };
 
+const RANK_BADGE_STYLES: Record<LevelRank, string> = {
+  S: 'bg-amber-400 text-slate-950 border-amber-200',
+  A: 'bg-emerald-400 text-slate-950 border-emerald-200',
+  B: 'bg-sky-400 text-slate-950 border-sky-200',
+  C: 'bg-slate-700 text-slate-100 border-slate-500',
+};
+
 interface StartMenuProps {
   mode: 'menu' | 'level_select';
   progress: Record<number, LevelProgress>;
@@ -68,6 +77,7 @@ interface StartMenuProps {
   onBackToMenu: () => void;
   onToggleFullscreen: () => void;
   onOpenSettings?: () => void;
+  onOpenGuide?: () => void;
 }
 
 export function StartMenu({
@@ -82,39 +92,57 @@ export function StartMenu({
   onBackToMenu,
   onToggleFullscreen,
   onOpenSettings,
+  onOpenGuide,
 }: StartMenuProps) {
   const [themeFilter, setThemeFilter] = useState<ThemeFilter>('all');
   const [difficultyFilter, setDifficultyFilter] = useState<DifficultyFilter>('all');
 
-  const { totalStars, unlockedCount, continueLevelId, hasProgress } = useMemo(() => {
-    let stars = 0;
-    let unlocked = 0;
-    let completedAny = false;
-    let nextIncompleteUnlocked: number | null = null;
-    let highestUnlocked = 1;
+  const {
+    totalStars,
+    unlockedCount,
+    sRankCount,
+    bonusCount,
+    challengeCount,
+    continueLevelId,
+    hasProgress,
+  } = useMemo(() => {
+      let stars = 0;
+      let unlocked = 0;
+      let sRanks = 0;
+      let bonuses = 0;
+      let challenges = 0;
+      let completedAny = false;
+      let nextIncompleteUnlocked: number | null = null;
+      let highestUnlocked = 1;
 
-    for (const lvl of LEVELS) {
-      const entry = progress[lvl.id];
-      stars += entry?.stars ?? 0;
-      const isOpen = isLevelUnlocked(lvl.id, progress);
-      if (isOpen) {
-        unlocked++;
-        highestUnlocked = lvl.id;
+      for (const lvl of LEVELS) {
+        const entry = progress[lvl.id];
+        stars += entry?.stars ?? 0;
+        if (entry?.rank === 'S') sRanks++;
+        if (entry?.bonusComplete) bonuses++;
+        if (entry?.challengeComplete) challenges++;
+        const isOpen = isLevelUnlocked(lvl.id, progress);
+        if (isOpen) {
+          unlocked++;
+          highestUnlocked = lvl.id;
+        }
+        const isCompleted = Boolean(entry?.completed) || (entry?.stars ?? 0) >= 1;
+        if (isCompleted) completedAny = true;
+        if (isOpen && !isCompleted && nextIncompleteUnlocked === null) {
+          nextIncompleteUnlocked = lvl.id;
+        }
       }
-      const isCompleted = Boolean(entry?.completed) || (entry?.stars ?? 0) >= 1;
-      if (isCompleted) completedAny = true;
-      if (isOpen && !isCompleted && nextIncompleteUnlocked === null) {
-        nextIncompleteUnlocked = lvl.id;
-      }
-    }
 
-    return {
-      totalStars: stars,
-      unlockedCount: unlocked,
-      continueLevelId: nextIncompleteUnlocked ?? highestUnlocked,
-      hasProgress: completedAny,
-    };
-  }, [progress]);
+      return {
+        totalStars: stars,
+        unlockedCount: unlocked,
+        sRankCount: sRanks,
+        bonusCount: bonuses,
+        challengeCount: challenges,
+        continueLevelId: nextIncompleteUnlocked ?? highestUnlocked,
+        hasProgress: completedAny,
+      };
+    }, [progress]);
 
   const filteredLevels = useMemo(
     () =>
@@ -174,6 +202,17 @@ export function StartMenu({
         )}
 
         <div className="flex items-center gap-2 shrink-0">
+          {onOpenGuide && (
+            <button
+              type="button"
+              onClick={onOpenGuide}
+              className="pointer-events-auto flex min-h-[44px] min-w-[44px] items-center justify-center gap-2 rounded-xl bg-slate-950/80 px-3 sm:px-3.5 py-2 text-sm font-semibold text-white border border-white/15 hover:bg-slate-900 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              aria-label="Open bird ability guide"
+            >
+              <BookOpen className="h-4 w-4 text-sky-300" />
+              <span className="hidden sm:inline">Guide</span>
+            </button>
+          )}
           {onOpenSettings && (
             <button
               type="button"
@@ -331,12 +370,15 @@ export function StartMenu({
           <div className="pointer-events-auto flex max-h-full w-full max-w-5xl flex-col rounded-3xl bg-slate-950/88 p-4 sm:p-6 shadow-2xl border border-white/15 backdrop-blur-md">
             {/* Level select header + interactive theme filter tabs */}
             <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-              <div className="flex items-baseline gap-3">
+              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
                 <h2 className="font-display text-2xl sm:text-3xl font-bold text-white">
                   Select Level
                 </h2>
                 <span className="text-xs sm:text-sm font-medium text-slate-300 tabular-nums">
                   {totalStars} / {LEVELS.length * 3} Stars
+                  {sRankCount > 0 && ` · ${sRankCount} S-Rank`}
+                  {bonusCount > 0 && ` · ${bonusCount}/${LEVELS.length} Bonus`}
+                  {challengeCount > 0 && ` · ${challengeCount}/${LEVELS.length} Challenge`}
                 </span>
               </div>
 
@@ -430,17 +472,41 @@ export function StartMenu({
                         {lvl.isChallenge && unlocked && (
                           <div className="absolute top-1.5 left-1.5 flex items-center gap-1 rounded-md bg-rose-950/90 px-1.5 py-0.5 text-[10px] font-bold text-rose-200 border border-rose-400/40">
                             <Flame className="h-3 w-3 text-rose-300" />
-                            <span>Challenge</span>
+                            <span>
+                              {lvl.abilityLimit !== undefined && lvl.birds.length <= 3
+                                ? `${lvl.birds.length}B/${lvl.abilityLimit}A`
+                                : lvl.abilityLimit !== undefined
+                                  ? `${lvl.abilityLimit} Abil`
+                                  : `${lvl.birds.length} Birds`}
+                            </span>
                           </div>
                         )}
-                        {info?.bonusComplete && unlocked && (
-                          <div
-                            className="absolute top-1.5 right-1.5 flex items-center justify-center rounded-md bg-emerald-950/90 p-1 text-emerald-300 border border-emerald-400/40"
-                            title="Bonus objective complete"
-                          >
-                            <Award className="h-3.5 w-3.5" />
-                          </div>
-                        )}
+                        <div className="absolute top-1.5 right-1.5 flex items-center gap-1">
+                          {info?.rank && unlocked && (
+                            <span
+                              className={`font-display flex h-5 w-5 items-center justify-center rounded-md border text-[10px] font-bold ${RANK_BADGE_STYLES[info.rank]}`}
+                              title={`Best rank: ${info.rank}`}
+                            >
+                              {info.rank}
+                            </span>
+                          )}
+                          {info?.bonusComplete && unlocked && (
+                            <div
+                              className="flex items-center justify-center rounded-md bg-emerald-950/90 p-0.5 text-emerald-300 border border-emerald-400/40"
+                              title="Bonus objective complete"
+                            >
+                              <Award className="h-3.5 w-3.5" />
+                            </div>
+                          )}
+                          {info?.challengeComplete && unlocked && (
+                            <div
+                              className="flex items-center justify-center rounded-md bg-rose-950/90 p-0.5 text-rose-300 border border-rose-400/45"
+                              title="Challenge variant cleared"
+                            >
+                              <Flame className="h-3.5 w-3.5" />
+                            </div>
+                          )}
+                        </div>
                         {!unlocked && (
                           <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 bg-slate-950/50">
                             <Lock className="h-5 w-5 text-slate-200" />
@@ -497,6 +563,9 @@ export function StartMenu({
                           </div>
                           {unlocked && bestScore > 0 ? (
                             <span className="text-[11px] font-semibold text-slate-300 tabular-nums">
+                              {info?.bestDestructionPct !== undefined
+                                ? `${info.bestDestructionPct}% · `
+                                : ''}
                               {bestScore.toLocaleString()}
                             </span>
                           ) : unlocked ? (

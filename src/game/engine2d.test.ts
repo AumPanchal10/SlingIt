@@ -105,6 +105,9 @@ describe('FeatherFling2DEngine gameplay & loop guarantees', () => {
       stars: 0,
       bestScore: 1200,
       completed: true,
+      bestDestructionPct: 0,
+      rank: 'C',
+      attempts: 1,
     });
     expect(isLevelUnlocked(2, progress)).toBe(true);
 
@@ -345,6 +348,115 @@ describe('FeatherFling2DEngine gameplay & loop guarantees', () => {
     expect(disposedSnap.pool.activeParticles).toBe(0);
     expect(disposedSnap.collisions.flushCount).toBe(0);
     expect(rafQueue.size).toBe(0);
+  });
+
+  it('enforces abilityLimit on challenge levels and emits mastery stats on victory', () => {
+    const engine = createEngine();
+    engine.loadLevel(6, 'aiming');
+    expect(lastHud.abilityLimit).toBe(1);
+    expect(lastHud.isChallenge).toBe(true);
+
+    const internal = engine as unknown as {
+      abilitiesUsed: number;
+      peakCombo: number;
+      state: { phase: string };
+      activeBird: { type: string; abilityUsed: boolean; visible: boolean } | null;
+      score: number;
+      birdsQueue: string[];
+      loadedBirdType: string | null;
+      finishVictory: () => void;
+    };
+
+    // Exhaust the 1 allowed ability on Level 6
+    internal.abilitiesUsed = 1;
+    internal.state.phase = 'launched';
+    internal.activeBird = { type: 'chuck', abilityUsed: false, visible: true };
+    engine.triggerBirdAbility();
+
+    expect(lastHud.abilityReady).toBe(false);
+    expect(lastHud.progressHint).toMatch(/ability limit reached/i);
+
+    // Victory emits peakCombo and mastery rank
+    internal.peakCombo = 4;
+    internal.score = 33000;
+    internal.birdsQueue = [];
+    internal.loadedBirdType = null;
+    internal.finishVictory();
+
+    expect(lastHud.phase).toBe('victory');
+    expect(lastHud.starsEarned).toBe(3);
+    expect(lastHud.peakCombo).toBe(4);
+    expect(lastHud.rank).toBe('A');
+    expect(lastHud.attempts).toBe(1);
+
+    internal.activeBird = null;
+    engine.dispose();
+  });
+
+  it('enforces challenge variant restrictions and tracks shot accuracy through victory', () => {
+    const engine = createEngine();
+    engine.loadLevel(2, 'aiming');
+    expect(lastHud.challengeMode).toBe(false);
+    const standardBirdsTotal = lastHud.birdsTotal ?? 0;
+
+    // Start challenge variant for Level 2 (bird limit reduced by 1, ability limit capped at 1)
+    engine.startChallengeLevel(2);
+    expect(lastHud.challengeMode).toBe(true);
+    expect(lastHud.birdsTotal).toBe(Math.max(2, standardBirdsTotal - 1));
+    expect(lastHud.abilityLimit).toBe(1);
+    expect(lastHud.mechanicTag).toMatch(/^Challenge · /);
+
+    // Restart preserves challenge mode
+    engine.restartLevel();
+    expect(lastHud.challengeMode).toBe(true);
+    expect(lastHud.birdsTotal).toBe(Math.max(2, standardBirdsTotal - 1));
+
+    const internal = engine as unknown as {
+      birdsUsed: number;
+      shotsHit: number;
+      currentShotCounted: boolean;
+      currentShotHitBlock: boolean;
+      currentShotHitPig: boolean;
+      currentShotHitTnt: boolean;
+      score: number;
+      birdsQueue: string[];
+      loadedBirdType: string | null;
+      evaluateShotFeedback: () => void;
+      finishVictory: () => void;
+    };
+
+    // Shot 1: missed
+    internal.birdsUsed = 1;
+    internal.currentShotCounted = false;
+    internal.currentShotHitBlock = false;
+    internal.currentShotHitPig = false;
+    internal.currentShotHitTnt = false;
+    internal.evaluateShotFeedback();
+    expect(internal.shotsHit).toBe(0);
+
+    // Shot 2: winning shot that hit a pig without evaluateShotFeedback running first
+    internal.birdsUsed = 2;
+    internal.currentShotCounted = false;
+    internal.currentShotHitBlock = true;
+    internal.currentShotHitPig = true;
+    internal.score = 15000;
+    internal.birdsQueue = [];
+    internal.loadedBirdType = null;
+    internal.finishVictory();
+
+    expect(lastHud.phase).toBe('victory');
+    expect(lastHud.shotsFired).toBe(2);
+    expect(lastHud.shotsHit).toBe(1);
+    expect(lastHud.accuracyPct).toBe(50);
+    expect(loadProgress()[2]?.challengeComplete).toBe(true);
+    expect(loadProgress()[2]?.bestAccuracyPct).toBe(50);
+
+    // Next level exits challenge mode back to standard
+    engine.nextLevel();
+    expect(lastHud.levelId).toBe(3);
+    expect(lastHud.challengeMode).toBe(false);
+
+    engine.dispose();
   });
 });
 

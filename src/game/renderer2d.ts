@@ -362,15 +362,18 @@ export function drawSlingshotBack(
   pouchX: number,
   pouchY: number,
   pullRatio = 0,
+  flexX = 0,
+  bandWave = 0,
 ): void {
   const sx = WORLD_2D.SLING_X;
   const gY = WORLD_2D.GROUND_Y;
   const clampedPull = Math.max(0, Math.min(1, pullRatio));
   const bandW = 10 - clampedPull * 4.4;
-  const anchorX = sx + 20;
+  const tipX = sx + 20 + flexX;
+  const anchorX = tipX;
   const anchorY = WORLD_2D.POUCH_Y - 4;
   const midX = (anchorX + pouchX) * 0.5;
-  const midY = (anchorY + pouchY) * 0.5 + clampedPull * 5.5;
+  const midY = (anchorY + pouchY) * 0.5 + clampedPull * 5.5 + bandWave;
 
   // Contact shadow mound
   ctx.fillStyle = 'rgba(15, 23, 42, 0.25)';
@@ -378,7 +381,7 @@ export function drawSlingshotBack(
   ctx.ellipse(sx, gY + 4, 42, 9, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  // Back prong (slightly darker for 2D depth)
+  // Back prong (flexes subtly with tension & recoil!)
   ctx.save();
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
@@ -386,21 +389,21 @@ export function drawSlingshotBack(
   ctx.lineWidth = 22;
   ctx.beginPath();
   ctx.moveTo(sx + 6, gY - 76);
-  ctx.lineTo(sx + 20, WORLD_2D.POUCH_Y - 2);
+  ctx.lineTo(tipX, WORLD_2D.POUCH_Y - 2);
   ctx.stroke();
 
   ctx.strokeStyle = '#603519';
   ctx.lineWidth = 14;
   ctx.beginPath();
   ctx.moveTo(sx + 6, gY - 76);
-  ctx.lineTo(sx + 20, WORLD_2D.POUCH_Y - 2);
+  ctx.lineTo(tipX, WORLD_2D.POUCH_Y - 2);
   ctx.stroke();
 
   // Brass band tip
   ctx.fillStyle = '#d4a04a';
-  ctx.fillRect(sx + 11, WORLD_2D.POUCH_Y - 8, 18, 8);
+  ctx.fillRect(tipX - 9, WORLD_2D.POUCH_Y - 8, 18, 8);
 
-  // Back elastic band (thins & curves with tension!)
+  // Back elastic band (thins, curves & vibrates with tension!)
   ctx.strokeStyle = clampedPull > 0.72 ? '#451f10' : '#2b190f';
   ctx.lineWidth = bandW;
   ctx.beginPath();
@@ -408,7 +411,10 @@ export function drawSlingshotBack(
   ctx.quadraticCurveTo(midX, midY, pouchX, pouchY);
   ctx.stroke();
   if (clampedPull > 0.2) {
-    ctx.strokeStyle = `rgba(255, 224, 178, ${0.18 + clampedPull * 0.24})`;
+    ctx.strokeStyle =
+      clampedPull > 0.82
+        ? `rgba(254, 202, 202, ${0.24 + clampedPull * 0.26})`
+        : `rgba(255, 224, 178, ${0.18 + clampedPull * 0.24})`;
     ctx.lineWidth = Math.max(1.2, bandW * 0.28);
     ctx.beginPath();
     ctx.moveTo(anchorX, anchorY - 1);
@@ -423,16 +429,19 @@ export function drawSlingshotFront(
   pouchX: number,
   pouchY: number,
   pullRatio = 0,
+  flexX = 0,
+  bandWave = 0,
 ): void {
   const sx = WORLD_2D.SLING_X;
   const gY = WORLD_2D.GROUND_Y;
   const clampedPull = Math.max(0, Math.min(1, pullRatio));
   const bandW = 10 - clampedPull * 4.4;
-  const anchorX = sx - 18;
+  const tipX = sx - 18 + flexX;
+  const anchorX = tipX;
   const anchorY = WORLD_2D.POUCH_Y - 4;
   const endX = pouchX - 3;
   const midX = (anchorX + endX) * 0.5;
-  const midY = (anchorY + pouchY) * 0.5 + clampedPull * 5.5;
+  const midY = (anchorY + pouchY) * 0.5 + clampedPull * 5.5 + bandWave;
 
   ctx.save();
   ctx.lineCap = 'round';
@@ -483,13 +492,13 @@ export function drawSlingshotFront(
   ctx.fill();
   ctx.stroke();
 
-  // Main oak trunk + front fork
+  // Main oak trunk + front fork (flexes under pull & recoil)
   ctx.strokeStyle = '#3b210e';
   ctx.lineWidth = 26;
   ctx.beginPath();
   ctx.moveTo(sx, gY - 10);
   ctx.lineTo(sx, gY - 78);
-  ctx.lineTo(sx - 18, WORLD_2D.POUCH_Y - 2);
+  ctx.lineTo(tipX, WORLD_2D.POUCH_Y - 2);
   ctx.stroke();
 
   ctx.strokeStyle = '#8b5228';
@@ -497,7 +506,7 @@ export function drawSlingshotFront(
   ctx.beginPath();
   ctx.moveTo(sx, gY - 10);
   ctx.lineTo(sx, gY - 78);
-  ctx.lineTo(sx - 18, WORLD_2D.POUCH_Y - 2);
+  ctx.lineTo(tipX, WORLD_2D.POUCH_Y - 2);
   ctx.stroke();
 
   // Warm bark highlight
@@ -506,15 +515,15 @@ export function drawSlingshotFront(
   ctx.beginPath();
   ctx.moveTo(sx - 4, gY - 16);
   ctx.lineTo(sx - 4, gY - 78);
-  ctx.lineTo(sx - 21, WORLD_2D.POUCH_Y - 2);
+  ctx.lineTo(tipX - 3, WORLD_2D.POUCH_Y - 2);
   ctx.stroke();
 
   // Brass wraps
   ctx.fillStyle = '#eab308';
   ctx.strokeStyle = '#713f12';
   ctx.lineWidth = 2;
-  ctx.fillRect(sx - 27, WORLD_2D.POUCH_Y - 8, 19, 8);
-  ctx.strokeRect(sx - 27, WORLD_2D.POUCH_Y - 8, 19, 8);
+  ctx.fillRect(tipX - 9, WORLD_2D.POUCH_Y - 8, 19, 8);
+  ctx.strokeRect(tipX - 9, WORLD_2D.POUCH_Y - 8, 19, 8);
   ctx.fillRect(sx - 15, gY - 78, 30, 9);
   ctx.strokeRect(sx - 15, gY - 78, 30, 9);
 
@@ -867,6 +876,7 @@ export function drawBlock2D(
   flash = 0,
   time = 0,
   shape: BlockShape = 'rect',
+  fuseUrgency = 0,
 ): void {
   const hw = w / 2;
   const hh = h / 2;
@@ -1048,21 +1058,22 @@ export function drawBlock2D(
   }
 
   // Distinctive material-specific 3-stage damage visuals
-  if (damageStage >= 1 && (material === 'tnt' || material === 'barrel')) {
-    const sparkR = 4.5 + Math.sin(time * 32) * 2;
+  if ((damageStage >= 1 || fuseUrgency > 0) && (material === 'tnt' || material === 'barrel')) {
+    const sparkRate = fuseUrgency > 0 ? 52 : 32;
+    const sparkR = (fuseUrgency > 0 ? 6.5 + fuseUrgency * 4.5 : 4.5) + Math.sin(time * sparkRate) * 2.2;
     ctx.strokeStyle = '#78350f';
     ctx.lineWidth = 3;
     ctx.beginPath();
     ctx.moveTo(0, -hh);
     ctx.quadraticCurveTo(5, -hh - 9, 10, -hh - 12);
     ctx.stroke();
-    ctx.fillStyle = damageStage === 2 ? '#ef4444' : '#fb923c';
+    ctx.fillStyle = fuseUrgency > 0.55 ? '#ffffff' : damageStage === 2 ? '#ef4444' : '#fb923c';
     ctx.beginPath();
     ctx.arc(10, -hh - 12, sparkR, 0, Math.PI * 2);
     ctx.fill();
     ctx.fillStyle = '#fef08a';
     ctx.beginPath();
-    ctx.arc(10, -hh - 12, sparkR * 0.45, 0, Math.PI * 2);
+    ctx.arc(10, -hh - 12, sparkR * 0.52, 0, Math.PI * 2);
     ctx.fill();
   } else if (damageStage >= 1 && material === 'glass') {
     ctx.strokeStyle = 'rgba(255,255,255,0.96)';
@@ -1169,7 +1180,7 @@ export function drawBlock2D(
   ctx.restore();
 }
 
-export type BirdExpression = 'idle' | 'aiming' | 'flying' | 'ability' | 'hurt' | 'victory';
+export type BirdExpression = 'idle' | 'aiming' | 'flying' | 'ability' | 'hurt' | 'victory' | 'defeat';
 
 export interface BirdAnimOpts {
   aimPower?: number;
@@ -1619,6 +1630,17 @@ export function drawBird2D(
       ctx.lineTo(ex + ox - s, ey + s);
       ctx.stroke();
     }
+  } else if (expression === 'defeat') {
+    // Droopy slumped eyes when out of birds
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 2.8;
+    ctx.lineCap = 'round';
+    for (let i = 0; i < EYE_OFFSETS_BIRD.length; i++) {
+      const ox = EYE_OFFSETS_BIRD[i] * (inflated ? 1.55 : 1);
+      ctx.beginPath();
+      ctx.arc(ex + ox, ey + 1, eyeR * 0.72, Math.PI * 0.14, Math.PI * 0.86);
+      ctx.stroke();
+    }
   } else {
     ctx.fillStyle = '#ffffff';
     ctx.strokeStyle = '#0f172a';
@@ -1629,6 +1651,13 @@ export function drawBird2D(
       ctx.arc(ex + ox, ey, eyeR, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
+      // Determined lower-lid squint under heavy slingshot tension
+      if (expression === 'aiming' && aimPower > 0.65) {
+        ctx.fillStyle = type === 'chuck' ? '#facc15' : type === 'blues' ? '#38bdf8' : '#dc2626';
+        ctx.beginPath();
+        ctx.rect(ex + ox - eyeR, ey + eyeR * 0.42, eyeR * 2, eyeR * 0.7);
+        ctx.fill();
+      }
       ctx.fillStyle = '#0f172a';
       const pupilR = expression === 'ability' ? eyeR * 0.34 : eyeR * 0.42;
       ctx.beginPath();
@@ -1645,7 +1674,13 @@ export function drawBird2D(
     ctx.lineWidth = type === 'terence' ? 6.2 : type === 'stella' || type === 'matilda' ? 2.6 : 4.2;
     ctx.lineCap = 'round';
     ctx.beginPath();
-    if (type === 'stella' && expression !== 'ability') {
+    if (expression === 'defeat') {
+      // Sad slumped inner-raised brows
+      ctx.moveTo(ex - 11, ey - 5);
+      ctx.lineTo(ex - 1, ey - 11);
+      ctx.moveTo(ex + 3, ey - 11);
+      ctx.lineTo(ex + 13, ey - 5);
+    } else if (type === 'stella' && expression !== 'ability') {
       ctx.moveTo(ex - 9, ey - 10);
       ctx.quadraticCurveTo(ex - 4, ey - 14, ex + 1, ey - 10);
       ctx.moveTo(ex + 3, ey - 10);
@@ -1658,8 +1693,29 @@ export function drawBird2D(
     ctx.stroke();
   }
 
+  // Tiny exertion sweat drop when pulling past 82% power
+  if (expression === 'aiming' && aimPower > 0.82) {
+    const dropY = -r * 0.65 + (Math.sin(time * 16) + 1) * 2.5;
+    ctx.fillStyle = '#bae6fd';
+    ctx.strokeStyle = '#0284c7';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.55, dropY - 6);
+    ctx.quadraticCurveTo(-r * 0.55 + 5, dropY + 1, -r * 0.55, dropY + 5);
+    ctx.quadraticCurveTo(-r * 0.55 - 5, dropY + 1, -r * 0.55, dropY - 6);
+    ctx.fill();
+    ctx.stroke();
+  }
+
   // Beak pointing right (+X) — open wide during ability shout / hurt / cheering victory!
-  const beakOpen = expression === 'ability' || expression === 'hurt' ? 5.5 : expression === 'victory' ? 3.5 : 0;
+  const beakOpen =
+    expression === 'ability' || expression === 'hurt'
+      ? 5.5
+      : expression === 'victory'
+        ? 3.5
+        : expression === 'aiming' && aimPower > 0.82
+          ? 2.2
+          : 0;
   ctx.fillStyle = type === 'hal' ? '#fb923c' : '#f59e0b';
   ctx.strokeStyle = '#0f172a';
   ctx.lineWidth = 2;
@@ -1705,15 +1761,24 @@ export function drawBird2D(
     ctx.stroke();
   }
 
-  // Orbiting dizzy stars when stunned by impact
+  // Orbiting 4-point dizzy sparkle stars when stunned by impact
   if (expression === 'hurt') {
     ctx.fillStyle = '#fde047';
     for (let s = 0; s < 3; s++) {
       const a = time * 8 + (s * Math.PI * 2) / 3;
-      const sx = Math.cos(a) * (r * 0.65);
+      const sx = Math.cos(a) * (r * 0.68);
       const sy = -r - 8 + Math.sin(a) * 6;
+      const sr = 5.2;
       ctx.beginPath();
-      ctx.arc(sx, sy, 3.6, 0, Math.PI * 2);
+      ctx.moveTo(sx, sy - sr);
+      ctx.lineTo(sx + sr * 0.32, sy - sr * 0.32);
+      ctx.lineTo(sx + sr, sy);
+      ctx.lineTo(sx + sr * 0.32, sy + sr * 0.32);
+      ctx.lineTo(sx, sy + sr);
+      ctx.lineTo(sx - sr * 0.32, sy + sr * 0.32);
+      ctx.lineTo(sx - sr, sy);
+      ctx.lineTo(sx - sr * 0.32, sy - sr * 0.32);
+      ctx.closePath();
       ctx.fill();
     }
   } else if (expression === 'victory') {
@@ -1739,9 +1804,10 @@ export function drawPig2D(
   scared = false,
   flash = 0,
   phaseOffset = 0,
+  laughing = false,
 ): void {
   const r = PIG_STATS[type].radius;
-  const breath = Math.sin(time * 2.8 + phaseOffset) * 0.03;
+  const breath = Math.sin(time * (laughing ? 12 : 2.8) + phaseOffset) * (laughing ? 0.06 : 0.03);
   const hurt = hpRatio < 0.72;
 
   ctx.save();
@@ -1828,7 +1894,15 @@ export function drawPig2D(
   const eyeRadius = scared ? r * 0.27 : r * 0.22;
   for (let i = 0; i < 2; i++) {
     const ox = i === 0 ? -r * 0.34 : r * 0.16;
-    if (blinking && !scared) {
+    if (laughing) {
+      // Smug happy laughing eyes (^ ^) on player defeat
+      ctx.strokeStyle = '#14532d';
+      ctx.lineWidth = 3;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.arc(ox, ey + 2, eyeRadius * 0.8, Math.PI * 1.12, Math.PI * 1.88);
+      ctx.stroke();
+    } else if (blinking && !scared) {
       ctx.strokeStyle = '#14532d';
       ctx.lineWidth = 3;
       ctx.beginPath();
@@ -1877,8 +1951,15 @@ export function drawPig2D(
   ctx.ellipse(-r * 0.02, r * 0.18, r * 0.08, r * 0.11, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  // Scared open "O" mouth
-  if (scared && type !== 'king') {
+  // Scared open "O" mouth or cheeky grin when laughing at defeat
+  if (laughing && type !== 'king') {
+    ctx.strokeStyle = '#14532d';
+    ctx.lineWidth = 2.6;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.arc(-r * 0.14, r * 0.52, r * 0.2, Math.PI * 0.12, Math.PI * 0.88);
+    ctx.stroke();
+  } else if (scared && type !== 'king') {
     ctx.fillStyle = '#14532d';
     ctx.beginPath();
     ctx.arc(-r * 0.14, r * 0.62, r * 0.13, 0, Math.PI * 2);

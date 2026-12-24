@@ -22,6 +22,9 @@ export interface BlockEntity {
   damageStage: 0 | 1 | 2;
   flashTimer: number;
   destroyed: boolean;
+  fuseTimer?: number;
+  fuseDuration?: number;
+  fuseSparkTimer?: number;
 }
 
 export interface PigEntity {
@@ -74,6 +77,7 @@ export interface CollisionContext {
   addShake: (amount: number) => void;
   addHitStop?: (duration: number) => void;
   triggerSlowMo: (duration: number, force?: boolean) => void;
+  deferChainReactions?: boolean;
   onShotEvent?: (kind: 'pig' | 'block' | 'tnt' | 'ground', label?: string) => void;
   onBlast?: (x: number, y: number, radius: number, isBarrel: boolean) => void;
   onObstacleHit?: (body: Matter.Body, kind: 'bumper' | 'iron_pillar', bird: ActiveBirdEntity | null) => void;
@@ -84,6 +88,7 @@ export interface CollisionContext {
     count: number,
     shape: ParticleShape,
     speed: number,
+    bias?: { vx?: number; vy?: number; spreadX?: number; spreadY?: number },
   ) => void;
   spawnRing: (
     x: number,
@@ -134,9 +139,10 @@ export class CollisionSystem {
   private pendingCollisions: CollisionEventItem[] = [];
   private processingCollisions: CollisionEventItem[] = [];
   private pendingCollisionCount = 0;
-  private processingCollisionCount = 0;
   private comboCount = 0;
   private comboTimer = 0;
+  private chainCount = 0;
+  private chainTimer = 0;
   private explosionDepth = 0;
 
   // Lightweight rolling collision profiler
@@ -149,7 +155,6 @@ export class CollisionSystem {
 
   public resetQueue(): void {
     this.pendingCollisionCount = 0;
-    this.processingCollisionCount = 0;
     this.explosionDepth = 0;
   }
 
@@ -176,6 +181,8 @@ export class CollisionSystem {
   public resetCombo(): void {
     this.comboCount = 0;
     this.comboTimer = 0;
+    this.chainCount = 0;
+    this.chainTimer = 0;
   }
 
   public tickCombo(dt: number): void {
@@ -186,10 +193,71 @@ export class CollisionSystem {
         this.comboCount = 0;
       }
     }
+    if (this.chainTimer > 0) {
+      this.chainTimer -= dt;
+      if (this.chainTimer <= 0) {
+        this.chainTimer = 0;
+        this.chainCount = 0;
+      }
+    }
   }
 
   public getComboCount(): number {
     return this.comboCount;
+  }
+
+  public getChainCount(): number {
+    return this.chainCount;
+  }
+
+  /**
+   * Advances primed TNT/barrel fuses so blast chain reactions ripple sequentially
+   * while damaged explosives tumble and spark across the fortress.
+   */
+  public tickBlockFuses(dt: number, ctx: CollisionContext): void {
+    for (let i = 0; i < ctx.blocks.length; i++) {
+      const blk = ctx.blocks[i];
+      if (blk.destroyed || blk.fuseTimer === undefined) continue;
+      blk.fuseTimer -= dt;
+      blk.fuseSparkTimer = (blk.fuseSparkTimer ?? 0) - dt;
+      if (blk.fuseSparkTimer <= 0) {
+        blk.fuseSparkTimer = 0.045;
+        ctx.spawnBurst(
+          blk.body.position.x,
+          blk.body.position.y - blk.h * 0.45,
+          '#fef08a',
+          2,
+          'ember',
+          3.4,
+          { vx: blk.body.velocity.x * 0.35, vy: -1.8 },
+        );
+      }
+      if (blk.fuseTimer <= 0) {
+        blk.fuseTimer = undefined;
+        blk.fuseDuration = undefined;
+        this.destroyBlock(blk, true, ctx);
+      }
+    }
+  }
+
+  private primeFuse(blk: BlockEntity, duration: number, ctx: CollisionContext): void {
+    if (blk.destroyed) return;
+    if (blk.fuseTimer !== undefined && blk.fuseTimer <= duration) return;
+    blk.fuseTimer = duration;
+    blk.fuseDuration = duration;
+    blk.fuseSparkTimer = 0;
+    blk.damageStage = 2;
+    blk.flashTimer = 0.16;
+    Matter.Sleeping.set(blk.body, false);
+    soundEngine.playFuseSizzle();
+    ctx.spawnBurst(
+      blk.body.position.x,
+      blk.body.position.y - blk.h * 0.4,
+      '#fb923c',
+      5,
+      'ember',
+      4.2,
+    );
   }
 
   /**
@@ -259,14 +327,12 @@ export class CollisionSystem {
     this.pendingCollisions = this.processingCollisions;
     this.processingCollisions = tmp;
     const count = this.pendingCollisionCount;
-    this.processingCollisionCount = count;
     this.pendingCollisionCount = 0;
 
     for (let i = 0; i < count; i++) {
       const item = this.processingCollisions[i];
       this.processCollision(item.a, item.b, item.speed, ctx);
     }
-    this.processingCollisionCount = 0;
 
     const dtMs = Math.max(0, nowMs() - t0);
     this.lastFlushMs = dtMs;
@@ -468,17 +534,58 @@ export class CollisionSystem {
       return 1;
     };
 
+    const contactX = (a.position.x + b.position.x) * 0.5;
+    const contactY = (a.position.y + b.position.y) * 0.5;
+    const stoneCrushA =
+      blkB?.material === 'stone' && !isBirdHit && blkB.body.speed > 1.8 ? 1.55 : 1;
+    const stoneCrushB =
+      blkA?.material === 'stone' && !isBirdHit && blkA.body.speed > 1.8 ? 1.55 : 1;
+    const stoneCrushPig =
+      ((blkA?.material === 'stone' && blkA.body.speed > 1.6) ||
+        (blkB?.material === 'stone' && blkB.body.speed > 1.6)) &&
+      !isBirdHit
+        ? 1.65
+        : 1;
+
+    // Velocity-scaled impact punch on hard high-speed collisions
+    if (isBirdHit && speed >= 11 && (blkA || blkB || pigA || pigB)) {
+      ctx.addHitStop?.(Math.min(0.042, 0.02 + (speed - 11) * 0.002));
+      ctx.addShake(Math.min(13, speed * 0.72));
+    } else if (!isBirdHit && speed >= 6.5 && (blkA?.material === 'stone' || blkB?.material === 'stone')) {
+      ctx.addShake(Math.min(5.5, speed * 0.35));
+    }
+
     if (blkA && !blkA.destroyed) {
-      this.damageBlock(blkA, speed * baseMult * materialBonusFor(blkA), ctx);
+      const dmg =
+        speed *
+        baseMult *
+        materialBonusFor(blkA) *
+        (blkA.material === 'stone' ? 1 : stoneCrushA);
+      this.damageBlock(blkA, dmg, ctx, contactX, contactY);
     }
     if (blkB && !blkB.destroyed) {
-      this.damageBlock(blkB, speed * baseMult * materialBonusFor(blkB), ctx);
+      const dmg =
+        speed *
+        baseMult *
+        materialBonusFor(blkB) *
+        (blkB.material === 'stone' ? 1 : stoneCrushB);
+      this.damageBlock(blkB, dmg, ctx, contactX, contactY);
     }
-    if (pigA && !pigA.destroyed) this.damagePig(pigA, speed * baseMult * 1.45, ctx);
-    if (pigB && !pigB.destroyed) this.damagePig(pigB, speed * baseMult * 1.45, ctx);
+    if (pigA && !pigA.destroyed) {
+      this.damagePig(pigA, speed * baseMult * 1.45 * stoneCrushPig, ctx);
+    }
+    if (pigB && !pigB.destroyed) {
+      this.damagePig(pigB, speed * baseMult * 1.45 * stoneCrushPig, ctx);
+    }
   }
 
-  public damageBlock(block: BlockEntity, rawDmg: number, ctx: CollisionContext): void {
+  public damageBlock(
+    block: BlockEntity,
+    rawDmg: number,
+    ctx: CollisionContext,
+    contactX?: number,
+    contactY?: number,
+  ): void {
     if (block.destroyed) return;
     const matFactor =
       block.material === 'glass'
@@ -500,6 +607,8 @@ export class CollisionSystem {
 
     if (rawDmg >= 3.2) {
       block.flashTimer = 0.095;
+      const fx = contactX ?? block.body.position.x;
+      const fy = contactY ?? block.body.position.y;
       const chipColor =
         block.material === 'glass'
           ? '#e0f2fe'
@@ -516,21 +625,23 @@ export class CollisionSystem {
             : block.material === 'tnt' || block.material === 'barrel'
               ? 'ember'
               : 'rect';
-      ctx.spawnBurst(
-        block.body.position.x,
-        block.body.position.y,
-        chipColor,
-        block.material === 'stone' ? 3 : 4,
-        chipShape,
-        3.6,
-      );
+      ctx.spawnBurst(fx, fy, chipColor, block.material === 'stone' ? 3 : 4, chipShape, 3.6);
       if (block.material === 'stone') {
-        ctx.spawnBurst(block.body.position.x, block.body.position.y, '#cbd5e1', 2, 'dust', 2.2);
+        ctx.spawnBurst(fx, fy, '#cbd5e1', 2, 'dust', 2.2);
+      } else if (block.material === 'wood' && rawDmg >= 6.5) {
+        ctx.spawnBurst(fx, fy, '#e7c697', 2, 'dust', 2.0);
       }
     }
     const ratio = block.hp / block.maxHp;
     if (ratio < 0.36) {
       block.damageStage = 2;
+      if (
+        ctx.deferChainReactions &&
+        (block.material === 'tnt' || block.material === 'barrel') &&
+        block.fuseTimer === undefined
+      ) {
+        this.primeFuse(block, 0.42, ctx);
+      }
     } else if (ratio < 0.72) {
       block.damageStage = 1;
     }
@@ -543,8 +654,20 @@ export class CollisionSystem {
   ): void {
     if (block.destroyed) return;
     block.destroyed = true;
+    block.fuseTimer = undefined;
     const x = block.body.position.x;
     const y = block.body.position.y;
+    const bvx = block.body.velocity.x * 0.42;
+    const bvy = block.body.velocity.y * 0.32;
+    const hasBias = Math.abs(bvx) > 0.25 || Math.abs(bvy) > 0.25;
+    const isLongBeam = block.w > 64 || block.h > 64;
+    const cosA = Math.abs(Math.cos(block.body.angle));
+    const sinA = Math.abs(Math.sin(block.body.angle));
+    const spreadX = isLongBeam ? Math.max(8, (block.w * cosA + block.h * sinA) * 0.65) : 0;
+    const spreadY = isLongBeam ? Math.max(8, (block.w * sinA + block.h * cosA) * 0.65) : 0;
+    const debrisBias =
+      hasBias || isLongBeam ? { vx: bvx, vy: bvy, spreadX, spreadY } : undefined;
+
     Matter.Composite.remove(ctx.world, block.body);
     ctx.bodyToBlock.delete(block.body.id);
     // Crucial: Matter.js does NOT wake sleeping bodies resting on top of a removed support!
@@ -555,17 +678,26 @@ export class CollisionSystem {
       const blastRadius = isBarrel ? 215 : 185;
       const blastStrength = isBarrel ? 0.31 : 0.26;
       ctx.onShotEvent?.('tnt');
-      ctx.addHitStop?.(isBarrel ? 0.06 : 0.055);
+      this.chainCount++;
+      this.chainTimer = 1.8;
+      ctx.addHitStop?.(isBarrel ? 0.062 : 0.055);
       if (awardScore) {
         this.comboCount++;
-        this.comboTimer = 1.6;
+        this.comboTimer = 1.65;
+        const baseBlast = isBarrel ? 1800 : 1500;
+        const chainBonus = this.chainCount >= 2 ? Math.round((this.chainCount - 1) * 400) : 0;
+        const totalPts = baseBlast + chainBonus;
+        const prefix = this.chainCount >= 2 ? `CHAIN ×${this.chainCount} ` : '';
+        const text = isBarrel
+          ? `${prefix}BARREL BOOM! +${totalPts}`
+          : `${prefix}BOOM! +${totalPts}`;
         ctx.addPopupScore(
-          isBarrel ? 1800 : 1500,
+          totalPts,
           x,
           y,
-          isBarrel ? 'BARREL BOOM! +1800' : 'BOOM! +1500',
+          text,
           isBarrel ? '#f97316' : '#fb923c',
-          isBarrel ? 1.32 : 1.28,
+          this.chainCount >= 2 ? 1.38 : isBarrel ? 1.32 : 1.28,
         );
       }
       if (isBarrel) {
@@ -576,20 +708,39 @@ export class CollisionSystem {
       return;
     }
 
+    soundEngine.playBlockBreak(block.material);
+
     // Distinct material-specific debris & atmospheric dust/glint (lean counts for smooth FPS)
     if (block.material === 'glass') {
       ctx.spawnRing(x, y, 6, 46, 0.72, '#e0f2fe', { lineWidth: 3.2, growSpeed: 16 });
-      ctx.spawnBurst(x, y, '#7dd3fc', 8, 'glass_shard', 6.4);
-      ctx.spawnBurst(x, y, '#f0f9ff', 5, 'glass_shard', 4.6);
+      if (debrisBias) {
+        ctx.spawnBurst(x, y, '#7dd3fc', 8, 'glass_shard', 6.4, debrisBias);
+        ctx.spawnBurst(x, y, '#f0f9ff', 5, 'glass_shard', 4.6, debrisBias);
+      } else {
+        ctx.spawnBurst(x, y, '#7dd3fc', 8, 'glass_shard', 6.4);
+        ctx.spawnBurst(x, y, '#f0f9ff', 5, 'glass_shard', 4.6);
+      }
     } else if (block.material === 'stone') {
-      ctx.spawnBurst(x, y, '#64748b', 7, 'rect', 5.2);
-      ctx.spawnBurst(x, y, '#475569', 5, 'shard', 4.2);
-      ctx.spawnBurst(x, y, '#cbd5e1', 5, 'dust', 3.8);
-      ctx.addShake(3.2);
+      if (debrisBias) {
+        ctx.spawnBurst(x, y, '#64748b', 7, 'rect', 5.2, debrisBias);
+        ctx.spawnBurst(x, y, '#475569', 5, 'shard', 4.2, debrisBias);
+        ctx.spawnBurst(x, y, '#cbd5e1', 5, 'dust', 3.8, debrisBias);
+      } else {
+        ctx.spawnBurst(x, y, '#64748b', 7, 'rect', 5.2);
+        ctx.spawnBurst(x, y, '#475569', 5, 'shard', 4.2);
+        ctx.spawnBurst(x, y, '#cbd5e1', 5, 'dust', 3.8);
+      }
+      ctx.addShake(3.6);
     } else {
-      ctx.spawnBurst(x, y, '#c98842', 7, 'splinter', 6.2);
-      ctx.spawnBurst(x, y, '#92400e', 4, 'rect', 4.6);
-      ctx.spawnBurst(x, y, '#e7c697', 4, 'dust', 2.8);
+      if (debrisBias) {
+        ctx.spawnBurst(x, y, '#c98842', 7, 'splinter', 6.2, debrisBias);
+        ctx.spawnBurst(x, y, '#92400e', 4, 'rect', 4.6, debrisBias);
+        ctx.spawnBurst(x, y, '#e7c697', 4, 'dust', 2.8, debrisBias);
+      } else {
+        ctx.spawnBurst(x, y, '#c98842', 7, 'splinter', 6.2);
+        ctx.spawnBurst(x, y, '#92400e', 4, 'rect', 4.6);
+        ctx.spawnBurst(x, y, '#e7c697', 4, 'dust', 2.8);
+      }
     }
 
     if (awardScore) {
@@ -678,7 +829,12 @@ export class CollisionSystem {
       ctx.addShake(isBarrel ? 21 : isTnt ? 18 : 14);
       ctx.triggerSlowMo(1.0);
 
-      // Punchy explosive rings + dark soot/smoke plume + radial blast streaks (inspired by arcade blasts)
+      // Inner hot white-gold blast core flash + shockwave rings + soot plume
+      ctx.spawnRing(x, y, 4, radius * 0.52, 0.96, '#ffffff', {
+        lineWidth: 4,
+        fillColor: 'rgba(254, 249, 195, 0.52)',
+        growSpeed: 20,
+      });
       ctx.spawnRing(x, y, 14, radius * 1.18, 0.94, isTnt ? '#fb923c' : '#fde047', {
         lineWidth: 11,
         fillColor: 'rgba(251, 146, 60, 0.24)',
@@ -703,20 +859,36 @@ export class CollisionSystem {
         const dx = blk.body.position.x - x;
         const dy = blk.body.position.y - y;
         const dist = Math.hypot(dx, dy);
-        if (dist < radius * 1.4) {
+        if (dist < radius * 1.45) {
           Matter.Sleeping.set(blk.body, false);
         }
         if (dist < radius && dist > 0.001) {
-          const f = (1 - dist / radius) * strength * Math.max(0.6, blk.body.mass * 0.25);
+          const falloff = 1 - dist / radius;
+          const f = falloff * strength * Math.max(0.6, blk.body.mass * 0.25);
+          // Slight off-center force application + spin impulse so beams cartwheel naturally
           Matter.Body.applyForce(blk.body, blk.body.position, {
             x: (dx / dist) * f,
-            y: (dy / dist) * f - f * 0.35,
+            y: (dy / dist) * f - f * 0.38,
           });
-          this.damageBlock(
-            blk,
-            (1 - dist / radius) * (blk.material === 'tnt' || blk.material === 'barrel' ? 46 : 64),
-            ctx,
+          const torqueDir = dx >= 0 ? 1 : -1;
+          Matter.Body.setAngularVelocity(
+            blk.body,
+            blk.body.angularVelocity + torqueDir * (0.08 + falloff * 0.16),
           );
+
+          if (
+            ctx.deferChainReactions &&
+            (blk.material === 'tnt' || blk.material === 'barrel')
+          ) {
+            const delay = 0.14 + (dist / radius) * 0.22;
+            this.primeFuse(blk, delay, ctx);
+          } else {
+            this.damageBlock(
+              blk,
+              falloff * (blk.material === 'tnt' || blk.material === 'barrel' ? 46 : 64),
+              ctx,
+            );
+          }
         }
       }
 
@@ -725,9 +897,15 @@ export class CollisionSystem {
         const dx = pig.body.position.x - x;
         const dy = pig.body.position.y - y;
         const dist = Math.hypot(dx, dy);
-        if (dist < radius * 1.15) {
+        if (dist < radius * 1.2) {
           Matter.Sleeping.set(pig.body, false);
-          const falloff = 1 - dist / (radius * 1.15);
+          const falloff = 1 - dist / (radius * 1.2);
+          if (dist > 0.001 && pig.hp > 95 * falloff) {
+            Matter.Body.applyForce(pig.body, pig.body.position, {
+              x: (dx / dist) * falloff * 0.06,
+              y: -falloff * 0.05,
+            });
+          }
           this.damagePig(pig, 95 * falloff, ctx);
         }
       }

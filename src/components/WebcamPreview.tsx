@@ -150,10 +150,11 @@ export function WebcamPreview({
                 type="button"
                 onClick={onToggleOverlay}
                 tabIndex={collapsed ? -1 : undefined}
-                className={`flex h-7 w-7 items-center justify-center rounded-md transition-colors cursor-pointer ${
+                aria-pressed={showOverlay}
+                className={`flex min-h-[34px] min-w-[34px] sm:h-8 sm:w-8 items-center justify-center rounded-md transition-colors cursor-pointer ${
                   showOverlay
                     ? 'text-sky-300 hover:bg-white/10'
-                    : 'text-slate-400 hover:bg-white/10 hover:text-white'
+                    : 'text-slate-300 hover:bg-white/10 hover:text-white'
                 }`}
                 aria-label={showOverlay ? 'Hide hand skeleton overlay' : 'Show hand skeleton overlay'}
                 title={showOverlay ? 'Hide skeleton' : 'Show skeleton'}
@@ -167,7 +168,7 @@ export function WebcamPreview({
                 type="button"
                 onClick={onDisableCamera}
                 tabIndex={collapsed ? -1 : undefined}
-                className="flex h-7 w-7 items-center justify-center rounded-md text-slate-300 hover:bg-rose-500/20 hover:text-rose-200 transition-colors cursor-pointer"
+                className="flex min-h-[34px] min-w-[34px] sm:h-8 sm:w-8 items-center justify-center rounded-md text-slate-200 hover:bg-rose-500/20 hover:text-rose-200 transition-colors cursor-pointer"
                 aria-label={isLoading ? 'Cancel camera setup' : 'Turn off camera'}
                 title={isLoading ? 'Cancel' : 'Turn off camera'}
               >
@@ -179,7 +180,7 @@ export function WebcamPreview({
               type="button"
               onClick={() => setCollapsed(true)}
               tabIndex={collapsed ? -1 : undefined}
-              className="flex h-7 w-7 items-center justify-center rounded-md text-slate-300 hover:bg-white/10 hover:text-white transition-colors cursor-pointer"
+              className="flex min-h-[34px] min-w-[34px] sm:h-8 sm:w-8 items-center justify-center rounded-md text-slate-200 hover:bg-white/10 hover:text-white transition-colors cursor-pointer"
               aria-label="Hide webcam preview"
               title="Minimize"
             >
@@ -209,19 +210,33 @@ export function WebcamPreview({
           />
 
           {status !== 'active' && (
-            <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 px-3 text-center bg-slate-950/72">
+            <div
+              role="status"
+              aria-live="polite"
+              className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 px-2.5 py-2 text-center bg-slate-950/84"
+            >
               {isLoading ? (
                 <>
-                  <span className="text-[11px] font-medium text-sky-200 leading-snug">
-                    {status === 'requesting'
-                      ? 'Allow camera access to aim with your hand'
-                      : 'Preparing hand tracking...'}
+                  <span className="text-[10px] font-bold uppercase tracking-wide text-amber-300">
+                    {status === 'requesting' ? 'Step 1 of 2' : 'Step 2 of 2'}
                   </span>
+                  <span className="text-[11px] font-medium text-sky-100 leading-snug">
+                    {status === 'requesting'
+                      ? 'Allow camera access in your browser prompt'
+                      : 'Loading hand tracker model...'}
+                  </span>
+                  <div className="my-0.5 h-1.5 w-32 overflow-hidden rounded-full bg-slate-800" aria-hidden="true">
+                    <div
+                      className={`h-full rounded-full bg-gradient-to-r from-sky-400 to-emerald-300 transition-all duration-300 ${
+                        status === 'requesting' ? 'w-2/5 animate-pulse' : 'w-4/5 animate-pulse'
+                      }`}
+                    />
+                  </div>
                   <button
                     type="button"
                     onClick={onDisableCamera}
                     tabIndex={collapsed ? -1 : undefined}
-                    className="flex min-h-[32px] items-center gap-1 rounded-lg bg-slate-800 px-3 py-1 text-[11px] font-semibold text-slate-200 border border-white/15 hover:bg-slate-700 transition-colors cursor-pointer whitespace-nowrap"
+                    className="flex min-h-[36px] items-center gap-1 rounded-lg bg-slate-800 px-3 py-1 text-[11px] font-semibold text-slate-100 border border-white/15 hover:bg-slate-700 transition-colors cursor-pointer whitespace-nowrap"
                   >
                     <X className="h-3 w-3" />
                     <span>Cancel</span>
@@ -229,14 +244,29 @@ export function WebcamPreview({
                 </>
               ) : (
                 <>
-                  <span className="text-[11px] leading-snug text-slate-200">
+                  <span className="text-[11px] font-medium leading-snug text-slate-100">
                     {errorMessage || 'Camera off — mouse & touch active'}
                   </span>
+                  {status === 'denied' && (
+                    <span className="text-[10px] leading-tight text-amber-200">
+                      Tip: Open the address bar site icon, allow Camera, then retry.
+                    </span>
+                  )}
+                  {status === 'unavailable' && (
+                    <span className="text-[10px] leading-tight text-slate-300">
+                      Connect a webcam or keep playing with mouse or touch.
+                    </span>
+                  )}
+                  {status === 'error' && (
+                    <span className="text-[10px] leading-tight text-amber-200">
+                      Check your internet connection and retry.
+                    </span>
+                  )}
                   <button
                     type="button"
                     onClick={onRetryCamera}
                     tabIndex={collapsed ? -1 : undefined}
-                    className="flex min-h-[34px] items-center gap-1.5 rounded-lg bg-sky-500 px-3 py-1 text-[11px] font-semibold text-white hover:bg-sky-400 transition-colors cursor-pointer whitespace-nowrap"
+                    className="mt-0.5 flex min-h-[36px] items-center gap-1.5 rounded-lg bg-sky-500 px-3 py-1 text-[11px] font-bold text-slate-950 hover:bg-sky-400 transition-colors cursor-pointer whitespace-nowrap"
                   >
                     <RefreshCw className="h-3 w-3" />
                     <span>Enable Camera</span>
@@ -248,20 +278,20 @@ export function WebcamPreview({
         </div>
 
         {/* Live gesture highlight legend */}
-        <div className="flex items-center justify-between px-2.5 py-1.5 text-[10px] font-semibold bg-slate-900/90 border-t border-white/10">
-          <span className={isPinchActive ? 'text-amber-300' : 'text-slate-400'}>
+        <div className="flex items-center justify-between px-2.5 py-1.5 text-[10px] font-semibold bg-slate-900/92 border-t border-white/10">
+          <span className={isPinchActive ? 'text-amber-300' : 'text-slate-300'}>
             Pinch: Grab
           </span>
-          <span aria-hidden="true" className="text-white/20">
+          <span aria-hidden="true" className="text-white/25">
             ·
           </span>
-          <span className={isPullActive ? 'text-emerald-300' : 'text-slate-400'}>
+          <span className={isPullActive ? 'text-emerald-300' : 'text-slate-300'}>
             Pull: Aim
           </span>
-          <span aria-hidden="true" className="text-white/20">
+          <span aria-hidden="true" className="text-white/25">
             ·
           </span>
-          <span className={isPalmActive ? 'text-sky-300' : 'text-slate-400'}>
+          <span className={isPalmActive ? 'text-sky-300' : 'text-slate-300'}>
             Palm: Reset
           </span>
         </div>

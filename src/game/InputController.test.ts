@@ -175,4 +175,50 @@ describe('InputController', () => {
     window.dispatchEvent(new Event('resize'));
     expect(host.onResize).toHaveBeenCalledTimes(1);
   });
+
+  it('tracks touch drag feedback, applies touch/hand sensitivity, and fires guarded haptics', () => {
+    const vibrate = vi.fn();
+    Object.defineProperty(navigator, 'vibrate', {
+      configurable: true,
+      value: vibrate,
+    });
+
+    const { canvas, host } = makeHost('aiming', 800);
+    host.getTouchSensitivity = () => 1.25;
+    host.getHandSensitivity = () => 1.5;
+    host.isHapticsEnabled = () => true;
+
+    const controller = new InputController(host);
+    controller.bind();
+
+    canvas.dispatchEvent(
+      new PointerEvent('pointerdown', { pointerId: 7, clientX: 300, clientY: 400, pointerType: 'touch' }),
+    );
+    expect(controller.touchDrag.active).toBe(true);
+    expect(controller.touchDrag.tooShort).toBe(true);
+    expect(vibrate).toHaveBeenCalledWith(10);
+
+    window.dispatchEvent(
+      new PointerEvent('pointermove', { pointerId: 7, clientX: 160, clientY: 420, pointerType: 'touch' }),
+    );
+    expect(controller.touchDrag.tooShort).toBe(false);
+    expect(controller.powerPct).toBeGreaterThanOrEqual(82);
+    expect(vibrate).toHaveBeenCalledWith(14);
+
+    controller.resetAim();
+    expect(controller.touchDrag.active).toBe(false);
+
+    // Hand sensitivity scales pull magnitude
+    const handBase = makeHost('aiming', 800);
+    handBase.host.getHandSensitivity = () => 1.0;
+    const baseCtrl = new InputController(handBase.host);
+    baseCtrl.applyHandInput({ hasHand: true, gesture: 'pinch', cursorX: 0.5, cursorY: 0.5, handScale: 0.2, pinchDistance: 0.02, openPalmReset: false });
+    baseCtrl.applyHandInput({ hasHand: true, gesture: 'pinch', cursorX: 0.42, cursorY: 0.5, handScale: 0.2, pinchDistance: 0.02, openPalmReset: false });
+
+    controller.applyHandInput({ hasHand: true, gesture: 'pinch', cursorX: 0.5, cursorY: 0.5, handScale: 0.2, pinchDistance: 0.02, openPalmReset: false });
+    controller.applyHandInput({ hasHand: true, gesture: 'pinch', cursorX: 0.42, cursorY: 0.5, handScale: 0.2, pinchDistance: 0.02, openPalmReset: false });
+    expect(controller.powerPct).toBeGreaterThan(baseCtrl.powerPct);
+
+    controller.dispose();
+  });
 });

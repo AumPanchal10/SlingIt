@@ -57,6 +57,16 @@ export interface SceneRenderInput {
   slingRecoil?: number;
   graphicsQuality?: GraphicsQuality;
   highContrastAim?: boolean;
+  touchDrag?: {
+    active: boolean;
+    startX: number;
+    startY: number;
+    currentX: number;
+    currentY: number;
+    tooShort: boolean;
+  };
+  showPullGuide?: boolean;
+  reducedMotion?: boolean;
 }
 
 /**
@@ -581,49 +591,74 @@ export class Renderer2D {
       }
 
       ctx.save();
-      ctx.translate(bx, WORLD_2D.GROUND_Y - r - hop);
+      const isDefeat = input.phase === 'failed';
+      const defeatDrop = isDefeat ? 3 : 0;
+      ctx.translate(bx, WORLD_2D.GROUND_Y - r - (isDefeat ? 0 : hop) + defeatDrop);
       ctx.fillStyle = 'rgba(15,23,42,0.22)';
       ctx.beginPath();
-      ctx.ellipse(0, r + hop + 2, r * (0.72 - hop * 0.01), 5, 0, 0, Math.PI * 2);
+      ctx.ellipse(0, r + (isDefeat ? 0 : hop) + 2 - defeatDrop, r * (0.72 - (isDefeat ? 0 : hop) * 0.01), 5, 0, 0, Math.PI * 2);
       ctx.fill();
-      ctx.rotate(tilt);
-      ctx.scale(1 + squash, 1 - squash);
+      ctx.rotate(isDefeat ? -0.14 + Math.sin(input.elapsed * 2 + i) * 0.04 : tilt);
+      ctx.scale(1 + (isDefeat ? 0.08 : squash), 1 - (isDefeat ? 0.08 : squash));
       drawBird2D(ctx, bt, input.elapsed + i * 0.7, {
-        expression: isVictory ? 'victory' : 'idle',
+        expression: isVictory ? 'victory' : isDefeat ? 'defeat' : 'idle',
       });
       ctx.restore();
     }
 
+    const isDefeat = input.phase === 'failed';
     const predictedTarget = this.drawTrajectory(ctx, input);
     const pullRatio = input.isAiming ? Math.min(1, input.powerPct / 100) : 0;
     const recoil = !input.isAiming && (input.slingRecoil ?? 0) > 0 ? (input.slingRecoil ?? 0) : 0;
-    const bandPouchX =
-      input.pouchX + (recoil > 0 ? Math.sin(recoil * Math.PI * 5) * 18 * recoil : 0);
+    const recoilT = 1 - recoil;
+    const springOsc =
+      recoil > 0 ? Math.exp(-recoilT * 4.4) * Math.sin(recoilT * Math.PI * 6.5) : 0;
+    const flexX = input.isAiming
+      ? -pullRatio * 8.5
+      : recoil > 0
+        ? springOsc * 9.5
+        : 0;
+    const bandWave = recoil > 0 ? Math.sin(recoilT * Math.PI * 10) * 14 * recoil : 0;
+    const bandPouchX = input.pouchX + (recoil > 0 ? springOsc * 26 : 0);
     const bandPouchY =
-      input.pouchY + (recoil > 0 ? Math.cos(recoil * Math.PI * 4) * 5 * recoil : 0);
+      input.pouchY + (recoil > 0 ? Math.cos(recoilT * Math.PI * 7.5) * 6.5 * recoil : 0);
 
-    drawSlingshotBack(ctx, bandPouchX, bandPouchY, pullRatio);
+    drawSlingshotBack(ctx, bandPouchX, bandPouchY, pullRatio, flexX, bandWave);
 
     if (input.loadedBirdType) {
       ctx.save();
       const loadedIdleBob =
-        !input.isAiming && !isVictory ? Math.sin(input.elapsed * 4.2) * 2.5 : isVictory ? -Math.abs(Math.sin(input.elapsed * 7)) * 12 : 0;
-      ctx.translate(input.pouchX, input.pouchY + loadedIdleBob);
+        !input.isAiming && !isVictory && !isDefeat
+          ? Math.sin(input.elapsed * 4.2) * 2.5
+          : isVictory
+            ? -Math.abs(Math.sin(input.elapsed * 7)) * 14
+            : 0;
+      const strainJitter =
+        input.isAiming && pullRatio > 0.82 ? Math.sin(input.elapsed * 65) * 1.4 : 0;
+      ctx.translate(input.pouchX + strainJitter, input.pouchY + loadedIdleBob);
       const aimPower = input.isAiming ? input.powerPct / 100 : 0;
       if (input.isAiming) {
         const aimAngle = Math.atan2(input.launchVy, Math.max(0.1, input.launchVx));
         ctx.rotate(aimAngle * 0.55);
       } else if (isVictory) {
-        ctx.rotate(Math.sin(input.elapsed * 7) * 0.14);
+        ctx.rotate(Math.sin(input.elapsed * 7) * 0.16);
+      } else if (isDefeat) {
+        ctx.rotate(-0.18);
       }
       drawBird2D(ctx, input.loadedBirdType, input.elapsed, {
         aimPower,
-        expression: isVictory ? 'victory' : input.isAiming ? 'aiming' : 'idle',
+        expression: isVictory
+          ? 'victory'
+          : isDefeat
+            ? 'defeat'
+            : input.isAiming
+              ? 'aiming'
+              : 'idle',
       });
       ctx.restore();
     }
 
-    drawSlingshotFront(ctx, bandPouchX, bandPouchY, pullRatio);
+    drawSlingshotFront(ctx, bandPouchX, bandPouchY, pullRatio, flexX, bandWave);
 
     for (let i = 0; i < input.blocks.length; i++) {
       const blk = input.blocks[i];
@@ -631,6 +666,14 @@ export class Renderer2D {
       ctx.save();
       ctx.translate(blk.body.position.x, blk.body.position.y);
       ctx.rotate(blk.body.angle);
+      const fuseUrgency =
+        blk.fuseTimer !== undefined && blk.fuseDuration
+          ? Math.max(0.05, Math.min(1, 1 - blk.fuseTimer / blk.fuseDuration))
+          : 0;
+      if (fuseUrgency > 0) {
+        const swell = 1 + Math.sin(input.elapsed * 48) * 0.05 + fuseUrgency * 0.09;
+        ctx.scale(swell, swell);
+      }
       drawBlock2D(
         ctx,
         blk.w,
@@ -640,6 +683,7 @@ export class Renderer2D {
         blk.flashTimer,
         input.elapsed,
         blk.shape ?? 'rect',
+        fuseUrgency,
       );
       ctx.restore();
     }
@@ -650,8 +694,9 @@ export class Renderer2D {
     for (let i = 0; i < input.pigs.length; i++) {
       const pig = input.pigs[i];
       if (pig.destroyed) continue;
+      const laughBounce = isDefeat ? Math.abs(Math.sin(input.elapsed * 6.5 + pig.id)) * 9 : 0;
       ctx.save();
-      ctx.translate(pig.body.position.x, pig.body.position.y);
+      ctx.translate(pig.body.position.x, pig.body.position.y - laughBounce);
       ctx.rotate(pig.body.angle);
       drawPig2D(
         ctx,
@@ -659,9 +704,10 @@ export class Renderer2D {
         pig.blinkDuration > 0,
         pig.hp / pig.maxHp,
         input.elapsed,
-        pigsScared,
+        pigsScared && !isDefeat,
         pig.flashTimer,
         pig.id * 1.1,
+        isDefeat,
       );
       ctx.restore();
     }
@@ -713,7 +759,13 @@ export class Renderer2D {
         flying: true,
         abilityUsed: true,
         isEgg: eb.isEgg,
-        expression: isVictory ? 'victory' : (eb.impactTimer ?? 0) > 0 ? 'hurt' : 'flying',
+        expression: isVictory
+          ? 'victory'
+          : isDefeat
+            ? 'defeat'
+            : (eb.impactTimer ?? 0) > 0
+              ? 'hurt'
+              : 'flying',
       });
       ctx.restore();
     }
@@ -721,7 +773,107 @@ export class Renderer2D {
     particles.renderRings(ctx);
     particles.renderParticles(ctx);
 
+    // Subtle first-time pull-back ghost arrow directly on the slingshot
+    if (input.showPullGuide && input.phase === 'aiming' && !input.isAiming && input.loadedBirdType) {
+      const cycle = input.reducedMotion ? 0.55 : (input.elapsed * 0.9) % 1;
+      const pullDist = 20 + cycle * 66;
+      const alpha = input.reducedMotion ? 0.72 : Math.sin(cycle * Math.PI) * 0.85;
+      const gx = WORLD_2D.SLING_X - pullDist * 0.92;
+      const gy = WORLD_2D.POUCH_Y + pullDist * 0.34;
+
+      ctx.save();
+      ctx.globalAlpha = Math.max(0.18, alpha);
+      ctx.strokeStyle = '#fde047';
+      ctx.lineWidth = 3.2;
+      ctx.setLineDash([7, 7]);
+      ctx.beginPath();
+      ctx.moveTo(WORLD_2D.SLING_X, WORLD_2D.POUCH_Y);
+      ctx.lineTo(gx, gy);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Ghost thumb ring at drag target
+      ctx.fillStyle = 'rgba(253, 224, 71, 0.24)';
+      ctx.strokeStyle = '#fde047';
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.arc(gx, gy, 18, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#0f172a';
+      ctx.beginPath();
+      ctx.arc(gx, gy, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Touch anchor ring & tether while dragging on mobile so thumb position feels responsive
+    if (input.touchDrag?.active && input.phase === 'aiming' && input.isAiming) {
+      const td = input.touchDrag;
+      const ringColor = td.tooShort ? 'rgba(203, 213, 225, 0.75)' : '#fde047';
+      ctx.save();
+      ctx.strokeStyle = ringColor;
+      ctx.lineWidth = 2.5;
+      ctx.setLineDash([5, 6]);
+      ctx.beginPath();
+      ctx.moveTo(td.startX, td.startY);
+      ctx.lineTo(td.currentX, td.currentY);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Start anchor dot
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.55)';
+      ctx.strokeStyle = ringColor;
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.arc(td.startX, td.startY, 10, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Active thumb halo
+      ctx.fillStyle = td.tooShort ? 'rgba(226, 232, 240, 0.16)' : 'rgba(253, 224, 71, 0.22)';
+      ctx.beginPath();
+      ctx.arc(td.currentX, td.currentY, td.tooShort ? 20 : 26, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      if (td.tooShort) {
+        ctx.font = 'bold 13px Fredoka, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+        ctx.beginPath();
+        ctx.roundRect(td.currentX - 42, td.currentY - 52, 84, 22, 8);
+        ctx.fill();
+        ctx.fillStyle = '#f8fafc';
+        ctx.fillText('Pull farther', td.currentX, td.currentY - 36);
+      }
+      ctx.restore();
+    }
+
     ctx.restore();
+
+    // Subtle emotional mood vignette on Victory / Defeat
+    if (isVictory || isDefeat) {
+      const grad = ctx.createRadialGradient(
+        input.viewW * 0.5,
+        input.viewH * 0.45,
+        input.viewW * 0.18,
+        input.viewW * 0.5,
+        input.viewH * 0.5,
+        input.viewW * 0.72,
+      );
+      if (isVictory) {
+        grad.addColorStop(0, 'rgba(254, 240, 138, 0.08)');
+        grad.addColorStop(1, 'rgba(245, 158, 11, 0.16)');
+      } else {
+        grad.addColorStop(0, 'rgba(15, 23, 42, 0.06)');
+        grad.addColorStop(1, 'rgba(15, 23, 42, 0.36)');
+      }
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, input.viewW, input.viewH);
+    }
+
     return predictedTarget;
   }
 }

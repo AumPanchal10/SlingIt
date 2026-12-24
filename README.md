@@ -1,17 +1,18 @@
 # Slingit (FeatherFling 2D)
 
-A vibrant 2D physics slingshot arcade game built with **HTML5 2D Canvas**, **Matter.js**, **React**, and **MediaPipe Hand Landmarker** — featuring **10 destructible outdoor levels**, 10 movie-inspired cartoon birds, parallax scenery, slow-motion collapses, procedural Web Audio sound effects, and real-time webcam hand-gesture controls with full mouse and touch backup.
+A vibrant 2D physics slingshot arcade game built with **HTML5 2D Canvas**, **Matter.js**, **React**, and **MediaPipe Hand Landmarker** — featuring **10 destructible outdoor levels**, 10 original Slingit cartoon birds, parallax scenery, slow-motion collapses, original procedural Web Audio sound effects, and real-time webcam hand-gesture controls with full mouse and touch backup.
 
 ## Architecture
 
-- **`FeatherFling2DEngine` (`src/game/engine2d.ts`)**: Thin coordinator managing the loop, camera, physics world, input wiring, and delegating to focused subsystems:
+- **`FeatherFling2DEngine` (`src/game/engine2d.ts`)**: Main game engine (~1,470 lines), incrementally moving toward a coordinator architecture. It currently manages the animation loop, camera framing, level/entity orchestration, HUD snapshot throttling, and shot diagnostics while delegating to focused subsystems:
   - **`GameStateManager` (`src/game/GameStateManager.ts`)**: Phases, score, stars, slow motion, intro sequence, and hints.
-  - **`CollisionSystem` (`src/game/CollisionSystem.ts`)**: Buffered collision dispatch, damage stages, explosions, and gravity waking.
+  - **`PhysicsController` (`src/game/PhysicsController.ts`)**: Matter.js engine creation, gravity, ground slab, body lifecycle helpers, wind/radial physics, and clean teardown.
+  - **`CollisionSystem` (`src/game/CollisionSystem.ts`)**: Buffered collision dispatch, damage stages, explosions, profiling metrics, and gravity waking.
   - **`BirdAbilitySystem` (`src/game/BirdAbilitySystem.ts`)**: Distinct mid-air abilities for all 10 birds.
   - **`ParticleSystem` (`src/game/ParticleSystem.ts`)**: Object-pooled debris, shockwave rings, speed streaks, adaptive particle limits, trails, and score popups.
   - **`Renderer2D` (`src/game/SceneRenderer2D.ts`)**: Scene composition, trajectory prediction, and impact reticles built on the low-level primitives in `src/game/renderer2d.ts`.
   - **`InputController` (`src/game/InputController.ts`)**: Mouse, multi-touch mobile, pointer cancel, hand-gesture input, resize, and visibility lifecycle management.
-  - *Planned next extraction:* `PhysicsController`.
+  - *Planned next extraction:* `LevelRuntime` (`src/game/LevelRuntime.ts`) — level loading, resetting, entity initialization, and level-specific mechanics (moving platforms, suspended cables, obstacles, wind, and bonus objectives).
 - **`HandTracker` (`src/game/handTracker.ts`)**: Captures webcam frames locally and detects hand landmarks via **MediaPipe Hand Landmarker** (`@mediapipe/tasks-vision`) with decoupled model/session lifecycles and GPU-to-CPU fallback.
 - **Progress Persistence (`src/game/levels.ts`)**: Validates and stores per-level completion, stars (`0–3`), and best scores in `localStorage`.
 
@@ -34,11 +35,12 @@ This repository uses **Bun** as its primary package manager (matching `bun.lock`
 ## Scripts
 
 - `bun run dev` — Start Vite dev server on port 3000
-- `bun run typecheck` / `bun run lint` — Run TypeScript checking (`tsc --noEmit`)
+- `bun run lint` — Run static linting with TypeScript and React rules (`oxlint`, ESLint-compatible and TypeScript 7 ready)
+- `bun run typecheck` — Run TypeScript type checking (`tsc --noEmit`)
 - `bun run test` — Run unit, component, and multi-component integration tests (Vitest)
 - `bun run test:e2e` — Run Playwright browser tests (Desktop Chrome, Mobile Portrait & Mobile Landscape)
 - `bun run build` — Create production bundle
-- `bun run verify` — Run typecheck, tests, and production build
+- `bun run verify` — Run lint, typecheck, tests, and production build
 
 ## Hand Gesture Controls
 
@@ -63,3 +65,8 @@ This repository uses **Bun** as its primary package manager (matching `bun.lock`
 bun run build
 bun run preview
 ```
+
+## Original Identity
+
+Slingit uses original character names, procedural SVG/Canvas artwork, custom animations, and synthesized Web Audio sound effects. Before distributing commercially, review any future external art, audio, or font assets to ensure they remain original or properly licensed.
+

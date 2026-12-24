@@ -83,5 +83,21 @@ describe('ParticleSystem', () => {
     system.spawnBurst(100, 100, '#f97316', 180, 'ember', 4);
     expect(system.particles.length).toBe(100);
   });
+
+  it('applies directional velocity bias and scatter spread for broken beams', () => {
+    const system = new ParticleSystem();
+    system.spawnBurst(500, 300, '#c98842', 40, 'splinter', 1.2, {
+      vx: 8,
+      vy: -3,
+      spreadX: 120,
+      spreadY: 16,
+    });
+    expect(system.particles).toHaveLength(40);
+    const avgVx = system.particles.reduce((acc, p) => acc + p.vx, 0) / system.particles.length;
+    const minX = Math.min(...system.particles.map((p) => p.x));
+    const maxX = Math.max(...system.particles.map((p) => p.x));
+    expect(avgVx).toBeGreaterThan(5);
+    expect(maxX - minX).toBeGreaterThan(20);
+  });
 });
 

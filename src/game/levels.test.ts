@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
   LEVELS,
+  computeLevelRank,
   dedupeBirdSquad,
+  getChallengeVariant,
   isLevelUnlocked,
   loadProgress,
   saveLevelProgress,
@@ -213,5 +215,156 @@ describe('level progress & unlock rules', () => {
     // Replaying without bonus should preserve earned bonusComplete
     const replayed = saveLevelProgress(2, 1, 9000, false);
     expect(replayed[2]?.bonusComplete).toBe(true);
+  });
+
+  it('computes mastery ranks and merges/validates replay statistics', () => {
+    expect(computeLevelRank(3, true, 70)).toBe('S');
+    expect(computeLevelRank(3, false, 90)).toBe('S');
+    expect(computeLevelRank(2, true, 50)).toBe('A');
+    expect(computeLevelRank(2, false, 60)).toBe('B');
+    expect(computeLevelRank(1, true, 40)).toBe('B');
+    expect(computeLevelRank(1, false, 40)).toBe('C');
+    expect(computeLevelRank(0, false, 20)).toBe('C');
+
+    // Challenge levels enforce ability limits
+    expect(LEVELS.some((l) => l.isChallenge && l.abilityLimit === 1)).toBe(true);
+
+    const first = saveLevelProgress(4, 2, 22000, true, {
+      destructionPct: 68,
+      birdsUsed: 3,
+      rank: 'A',
+    });
+    expect(first[4]).toEqual({
+      stars: 2,
+      bestScore: 22000,
+      completed: true,
+      bonusComplete: true,
+      bestDestructionPct: 68,
+      fewestBirdsUsed: 3,
+      rank: 'A',
+      attempts: 1,
+    });
+
+    // Replay with fewer birds and higher rank updates best records and increments attempts
+    const second = saveLevelProgress(4, 3, 31500, true, {
+      destructionPct: 84,
+      birdsUsed: 2,
+      rank: 'S',
+    });
+    expect(second[4]).toMatchObject({
+      stars: 3,
+      bestScore: 31500,
+      bestDestructionPct: 84,
+      fewestBirdsUsed: 2,
+      rank: 'S',
+      attempts: 2,
+    });
+
+    // Replay with worse metrics preserves best records
+    const third = saveLevelProgress(4, 1, 14000, false, {
+      destructionPct: 40,
+      birdsUsed: 4,
+      rank: 'B',
+    });
+    expect(third[4]).toMatchObject({
+      stars: 3,
+      bestScore: 31500,
+      bonusComplete: true,
+      bestDestructionPct: 84,
+      fewestBirdsUsed: 2,
+      rank: 'S',
+      attempts: 3,
+    });
+
+    // Malformed rank & out-of-range stats are sanitized safely
+    window.localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        '6': {
+          stars: 2,
+          bestScore: 15000,
+          completed: true,
+          rank: 'Z',
+          bestDestructionPct: 140,
+          fewestBirdsUsed: -2,
+          attempts: 0,
+        },
+      }),
+    );
+    const sanitized = loadProgress();
+    expect(sanitized[6]).toEqual({
+      stars: 2,
+      bestScore: 15000,
+      completed: true,
+      bestDestructionPct: 100,
+    });
+  });
+
+  it('provides a balanced difficulty curve, challenge variants, and preserves challenge/accuracy progress across replays', () => {
+    for (const lvl of LEVELS) {
+      const [s1, s2, s3] = lvl.starThresholds;
+      expect(s1).toBeGreaterThan(0);
+      expect(s2).toBeGreaterThan(s1);
+      expect(s3).toBeGreaterThan(s2);
+
+      const challenge = getChallengeVariant(lvl);
+      expect(challenge.birdLimit).toBeGreaterThanOrEqual(2);
+      expect(challenge.birdLimit).toBeLessThanOrEqual(lvl.birds.length);
+      expect(challenge.abilityLimit).toBeGreaterThanOrEqual(0);
+      expect(challenge.reward).toBeGreaterThanOrEqual(3000);
+      expect(challenge.restrictionText.length).toBeGreaterThan(0);
+    }
+
+    // Level 3 (3 pigs) has slightly lower thresholds than Level 2 (4 pigs), and Lv 7 is achievable
+    expect(LEVELS[2].starThresholds[2]).toBeLessThanOrEqual(LEVELS[1].starThresholds[2]);
+    expect(LEVELS[6].starThresholds[2]).toBeLessThanOrEqual(33000);
+    expect(getChallengeVariant(LEVELS[2]).abilityLimit).toBe(0);
+    expect(getChallengeVariant(LEVELS[6]).abilityLimit).toBe(0);
+
+    // Save challenge clear with accuracy
+    const first = saveLevelProgress(3, 2, 18000, true, {
+      accuracyPct: 75,
+      challengeComplete: true,
+    });
+    expect(first[3]).toMatchObject({
+      bestAccuracyPct: 75,
+      challengeComplete: true,
+      challengeBestScore: 18000,
+    });
+
+    // Replay in standard mode with lower accuracy must keep challengeComplete and bestAccuracyPct
+    const replayed = saveLevelProgress(3, 1, 11000, false, {
+      accuracyPct: 40,
+      challengeComplete: false,
+    });
+    expect(replayed[3]).toMatchObject({
+      bestScore: 18000,
+      bestAccuracyPct: 75,
+      challengeComplete: true,
+      challengeBestScore: 18000,
+    });
+
+    // Sanitize out-of-range accuracy & challenge score
+    window.localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        '2': {
+          stars: 2,
+          bestScore: 15000,
+          completed: true,
+          bestAccuracyPct: 180,
+          challengeComplete: true,
+          challengeBestScore: -500,
+        },
+      }),
+    );
+    const cleaned = loadProgress();
+    expect(cleaned[2]).toEqual({
+      stars: 2,
+      bestScore: 15000,
+      completed: true,
+      bestAccuracyPct: 100,
+      challengeComplete: true,
+    });
   });
 });

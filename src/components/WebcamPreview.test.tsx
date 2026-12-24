@@ -107,4 +107,51 @@ describe('WebcamPreview component', () => {
     );
     expect(onToggleOverlay).toHaveBeenCalledTimes(1);
   });
+
+  it('shows clear step-by-step camera loading progress and permission recovery tips', () => {
+    const { rerender } = render(
+      <WebcamPreview
+        status="requesting"
+        errorMessage=""
+        gesture="none"
+        hasHand={false}
+        showOverlay={true}
+        onAttach={vi.fn()}
+        onRetryCamera={vi.fn()}
+        onDisableCamera={vi.fn()}
+        onToggleOverlay={vi.fn()}
+      />,
+    );
+    expect(screen.getByText(/step 1 of 2/i)).toBeInTheDocument();
+
+    rerender(
+      <WebcamPreview
+        status="loading_model"
+        errorMessage=""
+        gesture="none"
+        hasHand={false}
+        showOverlay={true}
+        onAttach={vi.fn()}
+        onRetryCamera={vi.fn()}
+        onDisableCamera={vi.fn()}
+        onToggleOverlay={vi.fn()}
+      />,
+    );
+    expect(screen.getByText(/step 2 of 2/i)).toBeInTheDocument();
+
+    rerender(
+      <WebcamPreview
+        status="denied"
+        errorMessage="Camera permission denied. Mouse controls are active."
+        gesture="none"
+        hasHand={false}
+        showOverlay={true}
+        onAttach={vi.fn()}
+        onRetryCamera={vi.fn()}
+        onDisableCamera={vi.fn()}
+        onToggleOverlay={vi.fn()}
+      />,
+    );
+    expect(screen.getByText(/address bar site icon/i)).toBeInTheDocument();
+  });
 });

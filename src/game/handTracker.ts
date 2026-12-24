@@ -1,4 +1,5 @@
 import { FilesetResolver, HandLandmarker, type NormalizedLandmark } from '@mediapipe/tasks-vision';
+import { PINCH_THRESHOLDS, type PinchCalibration } from './settings';
 import type { CameraStatus, GestureKind, HandInputState } from './types';
 
 const WASM_CDN = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm';
@@ -15,8 +16,6 @@ const HAND_LINKS: Array<[number, number]> = [
   [0, 17],
 ];
 
-const PINCH_GRAB_RATIO = 0.42; // relative to palm size — super robust across webcam distances
-const PINCH_RELEASE_RATIO = 0.62; // hysteresis prevents flickering release while pulling
 const OPEN_PALM_HOLD_MS = 480;
 
 function dist2D(a: NormalizedLandmark, b: NormalizedLandmark): number {
@@ -75,8 +74,9 @@ export class HandTracker {
   private lostHandFrames = 0;
 
   private status: CameraStatus = 'idle';
-  private errorMessage = '';
   private showOverlay = true;
+  private pinchGrabRatio = PINCH_THRESHOLDS.normal.grab;
+  private pinchReleaseRatio = PINCH_THRESHOLDS.normal.release;
 
   private onStatus?: (status: CameraStatus, errorMessage: string) => void;
   private onHand?: (state: HandInputState) => void;
@@ -112,9 +112,14 @@ export class HandTracker {
     }
   }
 
+  public setPinchCalibration(calibration: PinchCalibration): void {
+    const preset = PINCH_THRESHOLDS[calibration] ?? PINCH_THRESHOLDS.normal;
+    this.pinchGrabRatio = preset.grab;
+    this.pinchReleaseRatio = preset.release;
+  }
+
   private setStatus(status: CameraStatus, msg = ''): void {
     this.status = status;
-    this.errorMessage = msg;
     this.onStatus?.(status, msg);
   }
 
@@ -259,7 +264,7 @@ export class HandTracker {
         // Ensure a failed GPU attempt cannot leak a partially initialized resource
         this.closeIfLandmarkerLike(gpuErr);
         if (!this.isModelGenerationActive(generation)) {
-          throw new Error('HandTracker model load aborted');
+          throw new Error('HandTracker model load aborted', { cause: gpuErr });
         }
 
         // Graceful fallback to CPU delegate for laptops/VMs without WebGL delegate support
@@ -489,10 +494,10 @@ export class HandTracker {
     this.sPinch = smoothAdaptive(this.sPinch, rawPinch, 0.25, 0.65);
     this.sScale = smoothAdaptive(this.sScale, palmSize, 0.12, 0.4);
 
-    // Pinch hysteresis
-    if (!this.isPinching && this.sPinch < PINCH_GRAB_RATIO) {
+    // Pinch hysteresis calibrated to user preference
+    if (!this.isPinching && this.sPinch < this.pinchGrabRatio) {
       this.isPinching = true;
-    } else if (this.isPinching && this.sPinch > PINCH_RELEASE_RATIO) {
+    } else if (this.isPinching && this.sPinch > this.pinchReleaseRatio) {
       this.isPinching = false;
     }
 

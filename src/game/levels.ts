@@ -6,8 +6,10 @@ import {
   type BlockDef,
   type BlockMaterial,
   type BlockShape,
+  type ChallengeVariantDef,
   type LevelDef,
   type LevelProgress,
+  type LevelRank,
   type ObstacleDef,
   type PigDef,
   type PigType,
@@ -183,7 +185,7 @@ export const LEVELS: LevelDef[] = [
       reward: 2500,
     },
     birds: ['chuck', 'red', 'blues', 'bomb'],
-    starThresholds: [11000, 17500, 25000],
+    starThresholds: [10500, 16500, 23500],
     platforms: [
       plat(885, 58, 165, 58, 'terrace'),
       plat(1110, 74, 230, 74, 'terrace'),
@@ -236,7 +238,7 @@ export const LEVELS: LevelDef[] = [
       reward: 2500,
     },
     birds: ['chuck', 'blues', 'bomb', 'matilda'],
-    starThresholds: [11000, 18000, 26000],
+    starThresholds: [10000, 16000, 22500],
     platforms: [plat(1005, 24, 340, 24, 'terrace')],
     blocks: [
       b(880, 24, 20, 106, 'glass'),
@@ -254,54 +256,57 @@ export const LEVELS: LevelDef[] = [
     pigs: [p(917, 24, 'scout'), p(1093, 24, 'scout'), p(1005, 152, 'guard')],
   },
 
-  // Level 4: Intermediate — Moving Platform Lift
+  // Level 4: Intermediate — Stepped Skybridge Archipelago
   {
     id: 4,
-    name: 'Twin Terraces',
-    subtitle: 'Time your shot for the moving lookout lift',
+    name: 'Skybridge Archipelago',
+    subtitle: 'Chain blasts across three rising sky islands linked by a timber bridge',
     theme: 'meadow',
     difficulty: 'intermediate',
-    mechanicTag: 'Moving Lift',
+    mechanicTag: 'Skybridge Islands',
+    obstacles: [bumper(820, 46, 22), bumper(1080, 46, 22)],
     bonusObjective: {
-      id: 'l4_ability',
-      type: 'use_ability',
-      target: 1,
-      label: 'Use 1+ special ability',
-      reward: 2500,
+      id: 'l4_blast',
+      type: 'trigger_blast',
+      target: 2,
+      label: 'Trigger 2+ blasts',
+      reward: 3000,
     },
     birds: ['matilda', 'bubbles', 'hal', 'terence'],
-    starThresholds: [13000, 20000, 29000],
+    starThresholds: [13000, 20500, 29000],
     platforms: [
-      plat(835, 48, 150, 48, 'terrace'),
-      plat(1045, 92, 175, 92, 'terrace'),
-      plat(1195, 196, 128, 34, 'moving', {
-        motion: { axis: 'y', amplitude: 44, speed: 1.5, phase: 0.4 },
-      }),
+      plat(835, 118, 150, 48, 'island'),
+      plat(1030, 198, 156, 48, 'island'),
+      plat(1215, 262, 150, 48, 'island'),
     ],
     blocks: [
-      // Lower left fort
-      b(790, 48, 20, 92, 'wood'),
-      b(880, 48, 20, 92, 'wood'),
-      b(835, 140, 124, 20, 'wood'),
-      b(835, 160, 44, 42, 'stone', 0, 'triangle'),
-      // Elevated middle bastion
-      b(990, 92, 24, 102, 'stone'),
-      b(1100, 92, 24, 102, 'stone'),
-      b(1045, 194, 150, 20, 'wood'),
-      b(1010, 214, 20, 82, 'glass'),
-      b(1080, 214, 20, 82, 'glass'),
-      b(1045, 296, 118, 18, 'wood'),
-      tnt(1045, 92),
-      // Moving lookout deck
-      b(1162, 196, 18, 66, 'wood'),
-      b(1228, 196, 18, 66, 'wood'),
-      b(1195, 262, 98, 16, 'wood'),
+      // Left sky island tower
+      b(785, 118, 22, 80, 'stone'),
+      b(885, 118, 22, 80, 'stone'),
+      b(835, 198, 136, 18, 'wood'),
+      b(796, 216, 18, 68, 'wood'),
+      b(874, 216, 18, 68, 'wood'),
+      b(835, 284, 112, 16, 'wood'),
+      tnt(835, 216),
+      // Timber skybridge linking left deck to center island stone step
+      b(978, 198, 24, 18, 'stone'),
+      b(942, 216, 144, 16, 'wood'),
+      // Center elevated island chamber
+      b(1014, 198, 22, 92, 'stone'),
+      b(1084, 198, 22, 92, 'stone'),
+      b(1049, 290, 128, 18, 'wood'),
+      barrel(1049, 198),
+      // Right high island outpost
+      b(1165, 262, 22, 82, 'stone'),
+      b(1265, 262, 22, 82, 'stone'),
+      b(1215, 344, 134, 18, 'wood'),
+      tnt(1215, 362),
     ],
     pigs: [
-      p(835, 48, 'scout'),
-      p(1045, 140, 'scout'),
-      p(1045, 214, 'guard'),
-      p(1195, 196, 'scout'),
+      p(835, 118, 'scout'),
+      p(948, 232, 'scout'),
+      p(1049, 308, 'guard'),
+      p(1215, 262, 'scout'),
     ],
   },
 
@@ -353,24 +358,26 @@ export const LEVELS: LevelDef[] = [
     ],
   },
 
-  // Level 6: Intermediate — Indestructible Iron Shield Obstacle
+  // Level 6: Intermediate — Challenge: Iron Shield + Limited Ability Usage
   {
     id: 6,
     name: 'Granite Bastion',
-    subtitle: 'Curve Hal or loop Silver around the indestructible iron shield',
+    subtitle: 'Challenge: breach the iron shield with only 1 special ability',
     theme: 'canyon',
     difficulty: 'intermediate',
-    mechanicTag: 'Iron Shield',
+    mechanicTag: 'Challenge · 1 Ability',
+    isChallenge: true,
+    abilityLimit: 1,
     obstacles: [ironPillar(765, 0, 24, 175)],
     bonusObjective: {
       id: 'l6_destruct',
       type: 'destruction_pct',
       target: 70,
       label: 'Destroy 70%+ of the fort',
-      reward: 3000,
+      reward: 3500,
     },
     birds: ['hal', 'silver', 'terence', 'bomb'],
-    starThresholds: [13000, 21000, 30000],
+    starThresholds: [14500, 22500, 31500],
     platforms: [plat(1215, 236, 128, 48, 'island')],
     blocks: [
       b(840, 0, 36, 110, 'stone'),
@@ -412,7 +419,7 @@ export const LEVELS: LevelDef[] = [
       reward: 4000,
     },
     birds: ['hal', 'bomb'],
-    starThresholds: [16000, 25000, 35000],
+    starThresholds: [15500, 24000, 33000],
     platforms: [
       plat(900, 240, 165, 58, 'island'),
       plat(1195, 54, 210, 54, 'terrace'),
@@ -464,7 +471,7 @@ export const LEVELS: LevelDef[] = [
       reward: 3500,
     },
     birds: ['silver', 'terence', 'blues', 'bomb'],
-    starThresholds: [18000, 27000, 38000],
+    starThresholds: [18000, 27000, 37000],
     platforms: [
       plat(897, 36, 175, 36, 'terrace'),
       plat(1045, 285, 140, 34, 'moving', {
@@ -519,7 +526,7 @@ export const LEVELS: LevelDef[] = [
       reward: 3500,
     },
     birds: ['stella', 'matilda', 'bomb', 'terence'],
-    starThresholds: [21000, 31000, 43000],
+    starThresholds: [21000, 31000, 42500],
     platforms: [
       plat(1080, 28, 596, 28, 'terrace'),
       plat(920, 312, 130, 26, 'suspended', { anchorY: 50 }),
@@ -562,11 +569,12 @@ export const LEVELS: LevelDef[] = [
   {
     id: 10,
     name: 'Crown Fortress',
-    subtitle: 'Finale challenge: topple the multi-layered stronghold with 3 birds',
+    subtitle: 'Finale challenge: 3 birds and 2 abilities against the grand stronghold',
     theme: 'alpine',
     difficulty: 'advanced',
-    mechanicTag: 'Grand Citadel',
+    mechanicTag: 'Finale · 3 Birds / 2 Abil',
     isChallenge: true,
+    abilityLimit: 2,
     wind: { forceX: -0.00022, gustAmp: 0.0001, gustSpeed: 1.3 },
     obstacles: [ironPillar(730, 0, 24, 150)],
     bonusObjective: {
@@ -577,7 +585,7 @@ export const LEVELS: LevelDef[] = [
       reward: 5000,
     },
     birds: ['silver', 'bomb', 'terence'],
-    starThresholds: [26000, 38000, 52000],
+    starThresholds: [25000, 37000, 50000],
     platforms: [
       plat(1050, 32, 590, 32, 'terrace'),
       plat(885, 344, 130, 24, 'suspended', { anchorY: 50 }),
@@ -639,6 +647,44 @@ function sanitizeScore(value: number): number {
   return Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.floor(value)));
 }
 
+const VALID_RANKS = new Set<LevelRank>(['S', 'A', 'B', 'C']);
+const RANK_ORDER: Record<LevelRank, number> = { C: 1, B: 2, A: 3, S: 4 };
+
+export function getChallengeVariant(level: LevelDef): ChallengeVariantDef {
+  const birdLimit = Math.max(2, level.birds.length - (level.birds.length >= 3 ? 1 : 0));
+  const baseAbil = level.abilityLimit ?? (level.difficulty === 'easy' ? 1 : 1);
+  const abilityLimit =
+    level.id === 3 || level.id === 7
+      ? 0
+      : Math.max(0, Math.min(baseAbil, level.isChallenge && level.abilityLimit !== undefined ? level.abilityLimit : 1));
+  const reward =
+    level.difficulty === 'advanced' ? 5000 : level.difficulty === 'intermediate' ? 4000 : 3000;
+  const abilText =
+    abilityLimit === 0
+      ? 'No abilities'
+      : abilityLimit === 1
+        ? '1 ability max'
+        : `${abilityLimit} abilities max`;
+  return {
+    label: `${birdLimit} Birds · ${abilText}`,
+    restrictionText: `Clear with ${birdLimit} birds and ${abilText.toLowerCase()}`,
+    birdLimit,
+    abilityLimit,
+    reward,
+  };
+}
+
+export function computeLevelRank(
+  stars: number,
+  bonusComplete = false,
+  destructionPct = 0,
+): LevelRank {
+  if (stars >= 3 && (bonusComplete || destructionPct >= 85)) return 'S';
+  if (stars >= 3 || (stars >= 2 && bonusComplete)) return 'A';
+  if (stars >= 2 || (stars >= 1 && bonusComplete)) return 'B';
+  return 'C';
+}
+
 function validateProgress(raw: unknown): Record<number, LevelProgress> {
   if (!isPlainObject(raw)) return {};
 
@@ -653,6 +699,13 @@ function validateProgress(raw: unknown): Record<number, LevelProgress> {
     const rawBestScore = entry.bestScore;
     const rawCompleted = entry.completed;
     const rawBonusComplete = entry.bonusComplete;
+    const rawDestruction = entry.bestDestructionPct;
+    const rawAccuracy = entry.bestAccuracyPct;
+    const rawFewestBirds = entry.fewestBirdsUsed;
+    const rawRank = entry.rank;
+    const rawAttempts = entry.attempts;
+    const rawChallengeComplete = entry.challengeComplete;
+    const rawChallengeBest = entry.challengeBestScore;
 
     if (typeof rawStars !== 'number' || !Number.isFinite(rawStars)) continue;
     if (typeof rawBestScore !== 'number' || !Number.isFinite(rawBestScore)) continue;
@@ -668,6 +721,27 @@ function validateProgress(raw: unknown): Record<number, LevelProgress> {
     }
     if (rawBonusComplete !== undefined) {
       record.bonusComplete = rawBonusComplete;
+    }
+    if (typeof rawDestruction === 'number' && Number.isFinite(rawDestruction)) {
+      record.bestDestructionPct = Math.min(100, Math.max(0, Math.round(rawDestruction)));
+    }
+    if (typeof rawAccuracy === 'number' && Number.isFinite(rawAccuracy)) {
+      record.bestAccuracyPct = Math.min(100, Math.max(0, Math.round(rawAccuracy)));
+    }
+    if (typeof rawFewestBirds === 'number' && Number.isFinite(rawFewestBirds) && rawFewestBirds >= 1) {
+      record.fewestBirdsUsed = Math.floor(rawFewestBirds);
+    }
+    if (typeof rawRank === 'string' && VALID_RANKS.has(rawRank as LevelRank)) {
+      record.rank = rawRank as LevelRank;
+    }
+    if (typeof rawAttempts === 'number' && Number.isFinite(rawAttempts) && rawAttempts >= 1) {
+      record.attempts = Math.floor(rawAttempts);
+    }
+    if (typeof rawChallengeComplete === 'boolean' && rawChallengeComplete) {
+      record.challengeComplete = true;
+    }
+    if (typeof rawChallengeBest === 'number' && Number.isFinite(rawChallengeBest) && rawChallengeBest >= 0) {
+      record.challengeBestScore = sanitizeScore(rawChallengeBest);
     }
     validated[levelId] = record;
   }
@@ -686,11 +760,20 @@ export function loadProgress(): Record<number, LevelProgress> {
   }
 }
 
+export interface SaveLevelStats {
+  destructionPct?: number;
+  accuracyPct?: number;
+  birdsUsed?: number;
+  rank?: LevelRank;
+  challengeComplete?: boolean;
+}
+
 export function saveLevelProgress(
   levelId: number,
   stars: number,
   score: number,
   bonusComplete?: boolean,
+  stats?: SaveLevelStats,
 ): Record<number, LevelProgress> {
   const current = loadProgress();
   if (!VALID_LEVEL_IDS.has(levelId)) return current;
@@ -706,6 +789,52 @@ export function saveLevelProgress(
   if (prev.bonusComplete || bonusComplete) {
     record.bonusComplete = true;
   }
+  if (stats) {
+    if (typeof stats.destructionPct === 'number' && Number.isFinite(stats.destructionPct)) {
+      const clamped = Math.min(100, Math.max(0, Math.round(stats.destructionPct)));
+      record.bestDestructionPct = Math.max(prev.bestDestructionPct ?? 0, clamped);
+    } else if (prev.bestDestructionPct !== undefined) {
+      record.bestDestructionPct = prev.bestDestructionPct;
+    }
+    if (typeof stats.accuracyPct === 'number' && Number.isFinite(stats.accuracyPct)) {
+      const clampedAcc = Math.min(100, Math.max(0, Math.round(stats.accuracyPct)));
+      record.bestAccuracyPct = Math.max(prev.bestAccuracyPct ?? 0, clampedAcc);
+    } else if (prev.bestAccuracyPct !== undefined) {
+      record.bestAccuracyPct = prev.bestAccuracyPct;
+    }
+    if (typeof stats.birdsUsed === 'number' && Number.isFinite(stats.birdsUsed) && stats.birdsUsed >= 1) {
+      const used = Math.floor(stats.birdsUsed);
+      record.fewestBirdsUsed =
+        prev.fewestBirdsUsed !== undefined ? Math.min(prev.fewestBirdsUsed, used) : used;
+    } else if (prev.fewestBirdsUsed !== undefined) {
+      record.fewestBirdsUsed = prev.fewestBirdsUsed;
+    }
+    if (stats.rank) {
+      const bestRank =
+        prev.rank && RANK_ORDER[prev.rank] > RANK_ORDER[stats.rank] ? prev.rank : stats.rank;
+      record.rank = bestRank;
+    } else if (prev.rank) {
+      record.rank = prev.rank;
+    }
+    if (prev.challengeComplete || stats.challengeComplete) {
+      record.challengeComplete = true;
+    }
+    if (stats.challengeComplete) {
+      record.challengeBestScore = Math.max(prev.challengeBestScore ?? 0, safeScore);
+    } else if (prev.challengeBestScore !== undefined) {
+      record.challengeBestScore = prev.challengeBestScore;
+    }
+    record.attempts = (prev.attempts ?? 0) + 1;
+  } else {
+    if (prev.bestDestructionPct !== undefined) record.bestDestructionPct = prev.bestDestructionPct;
+    if (prev.bestAccuracyPct !== undefined) record.bestAccuracyPct = prev.bestAccuracyPct;
+    if (prev.fewestBirdsUsed !== undefined) record.fewestBirdsUsed = prev.fewestBirdsUsed;
+    if (prev.rank !== undefined) record.rank = prev.rank;
+    if (prev.attempts !== undefined) record.attempts = prev.attempts;
+    if (prev.challengeComplete) record.challengeComplete = true;
+    if (prev.challengeBestScore !== undefined) record.challengeBestScore = prev.challengeBestScore;
+  }
+
   current[levelId] = record;
   try {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(current));

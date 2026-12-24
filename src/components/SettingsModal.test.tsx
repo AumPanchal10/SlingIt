@@ -73,4 +73,32 @@ describe('SettingsModal', () => {
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(onClose).toHaveBeenCalledTimes(2);
   });
+
+  it('updates touch sensitivity, pinch calibration, haptics, and triggers tutorial replay', () => {
+    const onChange = vi.fn();
+    const onReplayTutorial = vi.fn();
+    render(
+      <SettingsModal
+        settings={{ ...DEFAULT_SETTINGS }}
+        onChange={onChange}
+        onReset={vi.fn()}
+        onClose={vi.fn()}
+        onReplayTutorial={onReplayTutorial}
+      />,
+    );
+
+    const touchGroup = screen.getByRole('radiogroup', { name: /touch drag sensitivity/i });
+    fireEvent.click(within(touchGroup).getByRole('radio', { name: 'High' }));
+    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ touchSensitivity: 'high' }));
+
+    const pinchGroup = screen.getByRole('radiogroup', { name: /hand pinch sensitivity/i });
+    fireEvent.click(within(pinchGroup).getByRole('radio', { name: 'Easy' }));
+    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ pinchCalibration: 'easy' }));
+
+    fireEvent.click(screen.getByLabelText(/haptic feedback/i));
+    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ hapticsEnabled: false }));
+
+    fireEvent.click(screen.getByRole('button', { name: /replay first-time tutorial/i }));
+    expect(onReplayTutorial).toHaveBeenCalledTimes(1);
+  });
 });

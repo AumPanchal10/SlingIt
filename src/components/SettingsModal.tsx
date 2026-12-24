@@ -1,6 +1,8 @@
 import { useEffect, useId, useRef } from 'react';
 import {
   Eye,
+  Hand,
+  HelpCircle,
   Music,
   RotateCcw,
   Sliders,
@@ -9,13 +11,20 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import type { GameSettings, GraphicsQuality, ShakeIntensity } from '../game/settings';
+import type {
+  GameSettings,
+  GraphicsQuality,
+  PinchCalibration,
+  ShakeIntensity,
+  TouchSensitivity,
+} from '../game/settings';
 
 interface SettingsModalProps {
   settings: GameSettings;
   onChange: (next: GameSettings) => void;
   onReset: () => void;
   onClose: () => void;
+  onReplayTutorial?: () => void;
 }
 
 const QUALITY_OPTIONS: Array<{ value: GraphicsQuality; label: string; hint: string }> = [
@@ -31,10 +40,29 @@ const SHAKE_OPTIONS: Array<{ value: ShakeIntensity; label: string }> = [
   { value: 'high', label: 'High' },
 ];
 
-export function SettingsModal({ settings, onChange, onReset, onClose }: SettingsModalProps) {
+const TOUCH_OPTIONS: Array<{ value: TouchSensitivity; label: string }> = [
+  { value: 'low', label: 'Low' },
+  { value: 'normal', label: 'Normal' },
+  { value: 'high', label: 'High' },
+];
+
+const PINCH_OPTIONS: Array<{ value: PinchCalibration; label: string; hint: string }> = [
+  { value: 'easy', label: 'Easy', hint: 'Grabs sooner with a lighter pinch' },
+  { value: 'normal', label: 'Balanced', hint: 'Recommended pinch-and-hold feel' },
+  { value: 'firm', label: 'Firm', hint: 'Prevents accidental grabs while aiming' },
+];
+
+export function SettingsModal({
+  settings,
+  onChange,
+  onReset,
+  onClose,
+  onReplayTutorial,
+}: SettingsModalProps) {
   const titleId = useId();
   const sfxSliderId = useId();
   const musicSliderId = useId();
+  const handSliderId = useId();
   const closeRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
@@ -204,7 +232,104 @@ export function SettingsModal({ settings, onChange, onReset, onClose }: Settings
                 );
               })}
             </div>
-            <p className="text-xs text-slate-400">{activeQualityHint}</p>
+            <p className="text-xs text-slate-300">{activeQualityHint}</p>
+          </section>
+
+          {/* Controls & Calibration section */}
+          <section className="space-y-4 border-t border-white/10 pt-5">
+            <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-amber-300">
+              <Hand className="h-4 w-4" />
+              <span>Touch &amp; Hand Calibration</span>
+            </div>
+
+            <div className="space-y-2">
+              <div className="text-xs font-semibold text-slate-200">Touch Drag Sensitivity</div>
+              <div role="radiogroup" aria-label="Touch drag sensitivity" className="grid grid-cols-3 gap-2">
+                {TOUCH_OPTIONS.map((opt) => {
+                  const active = settings.touchSensitivity === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      onClick={() => update({ touchSensitivity: opt.value })}
+                      className={`min-h-[44px] rounded-xl border px-3 py-2 text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+                        active
+                          ? 'border-amber-200 bg-amber-400 text-slate-950 shadow-sm'
+                          : 'border-white/12 bg-slate-900 text-slate-200 hover:bg-slate-800'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <div className="text-xs font-semibold text-slate-200">Hand Pinch Sensitivity</div>
+              <div role="radiogroup" aria-label="Hand pinch sensitivity" className="grid grid-cols-3 gap-2">
+                {PINCH_OPTIONS.map((opt) => {
+                  const active = settings.pinchCalibration === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      onClick={() => update({ pinchCalibration: opt.value })}
+                      className={`min-h-[44px] rounded-xl border px-3 py-2 text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+                        active
+                          ? 'border-sky-200 bg-sky-400 text-slate-950 shadow-sm'
+                          : 'border-white/12 bg-slate-900 text-slate-200 hover:bg-slate-800'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-xs text-slate-300">
+                {PINCH_OPTIONS.find((p) => p.value === settings.pinchCalibration)?.hint ?? ''}
+              </p>
+            </div>
+
+            <div>
+              <div className="mb-1.5 flex items-center justify-between text-xs font-semibold">
+                <label htmlFor={handSliderId} className="text-slate-200">
+                  Hand Pull Sensitivity
+                </label>
+                <span className="tabular-nums text-sky-300">
+                  {Math.round(settings.handSensitivity * 100)}%
+                </span>
+              </div>
+              <input
+                id={handSliderId}
+                type="range"
+                min={60}
+                max={160}
+                step={10}
+                value={Math.round(settings.handSensitivity * 100)}
+                onChange={(e) => update({ handSensitivity: Number(e.target.value) / 100 })}
+                className="h-2.5 w-full cursor-pointer appearance-none rounded-lg bg-slate-800 accent-sky-400"
+              />
+            </div>
+
+            <label className="flex min-h-[48px] cursor-pointer items-center justify-between rounded-xl border border-white/12 bg-slate-900/80 px-4 py-2.5 hover:bg-slate-900 transition-colors">
+              <div>
+                <div className="text-sm font-semibold text-white">Haptic Feedback</div>
+                <div className="text-xs text-slate-300">
+                  Gentle vibrations on grab, high pull, launch, and ability
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={settings.hapticsEnabled}
+                onChange={(e) => update({ hapticsEnabled: e.target.checked })}
+                className="h-5 w-5 cursor-pointer rounded accent-amber-400"
+              />
+            </label>
           </section>
 
           {/* Accessibility section */}
@@ -274,6 +399,17 @@ export function SettingsModal({ settings, onChange, onReset, onClose }: Settings
                   className="h-5 w-5 cursor-pointer rounded accent-amber-400"
                 />
               </label>
+
+              {onReplayTutorial && (
+                <button
+                  type="button"
+                  onClick={onReplayTutorial}
+                  className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl border border-sky-400/35 bg-sky-950/50 px-4 py-2 text-sm font-semibold text-sky-200 hover:bg-sky-900/60 transition-colors cursor-pointer"
+                >
+                  <HelpCircle className="h-4 w-4" />
+                  <span>Replay First-Time Tutorial</span>
+                </button>
+              )}
             </div>
           </section>
         </div>

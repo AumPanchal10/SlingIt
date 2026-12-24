@@ -63,6 +63,10 @@ describe('game settings persistence', () => {
       shakeIntensity: 'high' as const,
       reducedMotion: true,
       highContrastAim: true,
+      touchSensitivity: 'high' as const,
+      hapticsEnabled: false,
+      handSensitivity: 1.4,
+      pinchCalibration: 'easy' as const,
     };
     saveSettings(next);
     expect(loadSettings()).toEqual(next);
@@ -77,6 +81,10 @@ describe('game settings persistence', () => {
         musicVolume: -1,
         graphicsQuality: 'ultra',
         shakeIntensity: 'extreme',
+        touchSensitivity: 'turbo',
+        hapticsEnabled: 'nope',
+        handSensitivity: 5,
+        pinchCalibration: 'soft',
       }),
     );
     const loaded = loadSettings();
@@ -85,6 +93,10 @@ describe('game settings persistence', () => {
     expect(loaded.musicVolume).toBe(0);
     expect(loaded.graphicsQuality).toBe('high');
     expect(loaded.shakeIntensity).toBe('normal');
+    expect(loaded.touchSensitivity).toBe('normal');
+    expect(loaded.hapticsEnabled).toBe(true);
+    expect(loaded.handSensitivity).toBe(1.6);
+    expect(loaded.pinchCalibration).toBe('normal');
   });
 
   it('handles corrupt JSON gracefully', () => {
@@ -104,10 +116,16 @@ describe('game settings persistence', () => {
       shakeIntensity: 'off',
       reducedMotion: true,
       highContrastAim: true,
+      touchSensitivity: 'low',
+      hapticsEnabled: false,
+      handSensitivity: 0.7,
+      pinchCalibration: 'firm',
     });
     const reset = resetSettings();
     expect(reset.masterMuted).toBe(false);
     expect(reset.graphicsQuality).toBe('high');
+    expect(reset.touchSensitivity).toBe('normal');
+    expect(reset.hapticsEnabled).toBe(true);
     expect(loadSettings()).toEqual(reset);
   });
 

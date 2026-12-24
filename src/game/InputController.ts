@@ -13,12 +13,24 @@ export interface AimState {
   handCursor: { x: number; y: number; visible: boolean; pinching: boolean };
 }
 
+export interface TouchDragFeedback {
+  active: boolean;
+  startX: number;
+  startY: number;
+  currentX: number;
+  currentY: number;
+  tooShort: boolean;
+}
+
 export interface InputControllerHost {
   canvas: HTMLCanvasElement;
   getPhase: () => GamePhase;
   hasLoadedBird: () => boolean;
   isPrecisionAim: () => boolean;
   getViewportWidth: () => number;
+  getTouchSensitivity?: () => number;
+  getHandSensitivity?: () => number;
+  isHapticsEnabled?: () => boolean;
   screenToWorld: (sx: number, sy: number) => { x: number; y: number };
   onTriggerAbility: () => void;
   onLaunchBird: () => void;
@@ -41,11 +53,20 @@ export class InputController {
   public powerPct = 0;
   public pitchDeg = 0;
   public handCursor = { x: 0.5, y: 0.5, visible: false, pinching: false };
+  public touchDrag: TouchDragFeedback = {
+    active: false,
+    startX: 0,
+    startY: 0,
+    currentX: 0,
+    currentY: 0,
+    tooShort: true,
+  };
 
   private activePointerId: number | null = null;
   private pointerDown = false;
   private pointerStartX = 0;
   private pointerStartY = 0;
+  private highTensionBuzzed = false;
 
   private handWasPinching = false;
   private handGrabX = 0;
@@ -55,6 +76,17 @@ export class InputController {
   private cleanup: (() => void) | null = null;
 
   constructor(private readonly host: InputControllerHost) {}
+
+  private triggerHaptic(durationMs: number): void {
+    if (this.host.isHapticsEnabled && !this.host.isHapticsEnabled()) return;
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      try {
+        navigator.vibrate(durationMs);
+      } catch {
+        // Ignore browsers blocking vibration without gesture or on desktop
+      }
+    }
+  }
 
   public bind(): void {
     if (this.cleanup) return;
@@ -84,6 +116,21 @@ export class InputController {
       this.aimSource = 'mouse';
       this.pointerStartX = e.clientX;
       this.pointerStartY = e.clientY;
+      this.highTensionBuzzed = false;
+      if (e.pointerType === 'touch') {
+        const wPos = this.host.screenToWorld(e.clientX, e.clientY);
+        this.touchDrag = {
+          active: true,
+          startX: wPos.x,
+          startY: wPos.y,
+          currentX: wPos.x,
+          currentY: wPos.y,
+          tooShort: true,
+        };
+        this.triggerHaptic(10);
+      } else {
+        this.touchDrag = { ...this.touchDrag, active: false };
+      }
       soundEngine.playGrab();
       try {
         canvas.setPointerCapture(e.pointerId);
@@ -105,8 +152,10 @@ export class InputController {
       const wCur = this.host.screenToWorld(e.clientX, e.clientY);
 
       // On compact portrait screens, slightly amplify drag so full power feels effortless with a thumb
-      const isCompactTouch = e.pointerType === 'touch' && this.host.getViewportWidth() < 640;
-      const baseScale = isCompactTouch ? 1.25 : 1;
+      const isTouch = e.pointerType === 'touch';
+      const isCompactTouch = isTouch && this.host.getViewportWidth() < 640;
+      const touchMult = isTouch ? (this.host.getTouchSensitivity?.() ?? 1) : 1;
+      const baseScale = (isCompactTouch ? 1.25 : 1) * touchMult;
       const dragScale = (this.host.isPrecisionAim() ? 0.48 : 1) * baseScale;
 
       let dx = (wCur.x - wStart.x) * dragScale;
@@ -119,6 +168,23 @@ export class InputController {
       this.pouchX = Math.min(WORLD_2D.SLING_X - 6, WORLD_2D.SLING_X + dx);
       this.pouchY = Math.min(WORLD_2D.GROUND_Y - 26, Math.max(250, WORLD_2D.POUCH_Y + dy));
       this.updateLaunchVector();
+      const pullDist = Math.hypot(WORLD_2D.SLING_X - this.pouchX, WORLD_2D.POUCH_Y - this.pouchY);
+      if (isTouch) {
+        this.touchDrag = {
+          active: true,
+          startX: wStart.x,
+          startY: wStart.y,
+          currentX: wCur.x,
+          currentY: wCur.y,
+          tooShort: pullDist < WORLD_2D.MIN_PULL,
+        };
+        if (this.powerPct >= 82 && !this.highTensionBuzzed) {
+          this.highTensionBuzzed = true;
+          this.triggerHaptic(14);
+        } else if (this.powerPct < 74) {
+          this.highTensionBuzzed = false;
+        }
+      }
       soundEngine.playStretch(this.powerPct / 100);
     };
 
@@ -187,11 +253,14 @@ export class InputController {
   public resetAim(): void {
     if (this.isAiming) {
       soundEngine.playCancel();
+      if (this.touchDrag.active) this.triggerHaptic(8);
     }
     this.isAiming = false;
     this.aimSource = 'none';
     this.pointerDown = false;
     this.activePointerId = null;
+    this.highTensionBuzzed = false;
+    this.touchDrag = { ...this.touchDrag, active: false, tooShort: true };
     this.powerPct = 0;
     this.pitchDeg = 0;
     this.pouchX = WORLD_2D.SLING_X;
@@ -205,6 +274,8 @@ export class InputController {
     this.pouchY = WORLD_2D.POUCH_Y;
     this.isAiming = false;
     this.aimSource = 'none';
+    this.highTensionBuzzed = false;
+    this.touchDrag = { ...this.touchDrag, active: false, tooShort: true };
     this.powerPct = 0;
   }
 
@@ -273,9 +344,10 @@ export class InputController {
     }
 
     if (pinching && this.aimSource === 'hand' && this.isAiming) {
-      const dx = (input.cursorX - this.handGrabX) * 440;
-      const dy = (input.cursorY - this.handGrabY) * 380;
-      const depthPull = (this.handGrabScale - input.handScale) * 520;
+      const handMult = this.host.getHandSensitivity?.() ?? 1;
+      const dx = (input.cursorX - this.handGrabX) * 440 * handMult;
+      const dy = (input.cursorY - this.handGrabY) * 380 * handMult;
+      const depthPull = (this.handGrabScale - input.handScale) * 520 * handMult;
 
       let pullX = dx - depthPull;
       let pullY = dy;

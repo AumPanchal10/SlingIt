@@ -29,6 +29,7 @@ export type BlockMaterial = 'wood' | 'glass' | 'stone' | 'tnt' | 'barrel';
 export type BlockShape = 'rect' | 'triangle' | 'wedge_l' | 'wedge_r';
 
 export type DifficultyTier = 'easy' | 'intermediate' | 'advanced';
+export type LevelRank = 'S' | 'A' | 'B' | 'C';
 
 export type PlatformKind = 'island' | 'terrace' | 'moving' | 'suspended';
 
@@ -122,6 +123,8 @@ export interface LevelDef {
   difficulty: DifficultyTier;
   mechanicTag: string;
   isChallenge?: boolean;
+  /** Maximum mid-air ability activations allowed on this level (undefined = unlimited) */
+  abilityLimit?: number;
   wind?: WindConfig;
   obstacles?: ObstacleDef[];
   bonusObjective?: BonusObjectiveDef;
@@ -130,6 +133,14 @@ export interface LevelDef {
   blocks: BlockDef[];
   pigs: PigDef[];
   starThresholds: [number, number, number];
+}
+
+export interface ChallengeVariantDef {
+  label: string;
+  restrictionText: string;
+  birdLimit: number;
+  abilityLimit: number;
+  reward: number;
 }
 
 export interface HandInputState {
@@ -188,13 +199,13 @@ export const BIRD_TYPES: BirdType[] = [
 export const BIRD_META: Record<BirdType, BirdMeta> = {
   red: {
     type: 'red',
-    name: 'Red',
-    role: 'Flock Leader',
+    name: 'Crimson',
+    role: 'Flock Captain',
     color: '#ef4444',
     accent: '#fca5a5',
     abilityLabel: 'Battle cry',
     abilityDescription:
-      'The short-tempered leader unleashes a sonic battle cry mid-air, jolting nearby structures and cracking glass.',
+      'A bold red captain who unleashes a sonic battle cry mid-air, jolting nearby structures and cracking glass.',
     bestAgainst: 'Wood & Balanced Forts',
     stats: { power: 3, speed: 3, blast: 2, weight: 3 },
     density: 0.0046,
@@ -202,13 +213,13 @@ export const BIRD_META: Record<BirdType, BirdMeta> = {
   },
   chuck: {
     type: 'chuck',
-    name: 'Chuck',
+    name: 'Zip',
     role: 'Speedster',
     color: '#facc15',
     accent: '#fef08a',
     abilityLabel: 'Superspeed dash',
     abilityDescription:
-      'A hyperactive, fast-talking yellow bird who rockets forward mid-air along a flatter path to slice timber.',
+      'A hyperactive golden flyer who rockets forward mid-air along a flatter path to slice straight through timber.',
     bestAgainst: 'Wood & Distant Towers',
     stats: { power: 3, speed: 5, blast: 1, weight: 2 },
     density: 0.0038,
@@ -216,13 +227,13 @@ export const BIRD_META: Record<BirdType, BirdMeta> = {
   },
   bomb: {
     type: 'bomb',
-    name: 'Bomb',
+    name: 'Cinder',
     role: 'Demolitionist',
     color: '#334155',
     accent: '#fb923c',
     abilityLabel: 'Shockwave blast',
     abilityDescription:
-      'A chill black bird with explosive blast powers that detonate nearby structures and trigger TNT chains.',
+      'A calm charcoal spark-bird with explosive shockwaves that shatter heavy forts and ignite nearby TNT chains.',
     bestAgainst: 'Stone Clusters & TNT',
     stats: { power: 4, speed: 2, blast: 5, weight: 4 },
     density: 0.0056,
@@ -230,13 +241,13 @@ export const BIRD_META: Record<BirdType, BirdMeta> = {
   },
   blues: {
     type: 'blues',
-    name: 'The Blues',
+    name: 'Frost Trio',
     role: 'Ice Triplets',
     color: '#0ea5e9',
     accent: '#bae6fd',
     abilityLabel: 'Triple split',
     abilityDescription:
-      'Jay, Jake, and Jim split into three small blue triplets mid-air to tear clean through ice and glass.',
+      'Pip, Kip, and Flip split into three agile sky-blue triplets mid-air to tear clean through ice and glass.',
     bestAgainst: 'Glass & Ice Vaults',
     stats: { power: 2, speed: 4, blast: 2, weight: 1 },
     density: 0.0036,
@@ -244,13 +255,13 @@ export const BIRD_META: Record<BirdType, BirdMeta> = {
   },
   matilda: {
     type: 'matilda',
-    name: 'Matilda',
+    name: 'Cloudia',
     role: 'Sky Bomber',
     color: '#f8fafc',
     accent: '#fde68a',
     abilityLabel: 'Egg drop',
     abilityDescription:
-      'A nurturing white hen who vaults upward mid-flight while dropping an explosive egg bomb directly below.',
+      'A cheerful cloud-white flyer who vaults upward mid-flight while dropping an explosive shell directly below.',
     bestAgainst: 'Roofs & Guarded Pits',
     stats: { power: 4, speed: 3, blast: 4, weight: 3 },
     density: 0.0044,
@@ -258,13 +269,13 @@ export const BIRD_META: Record<BirdType, BirdMeta> = {
   },
   terence: {
     type: 'terence',
-    name: 'Terence',
+    name: 'Boulda',
     role: 'Heavy Powerhouse',
     color: '#991b1b',
     accent: '#fca5a5',
     abilityLabel: 'Heavy slam',
     abilityDescription:
-      'A massive, silent powerhouse bird whose crushing slam triggers a shockwave dust ring and flattens stone.',
+      'A colossal, stoic powerhouse whose crushing slam sends out a wide shockwave dust ring and flattens stone.',
     bestAgainst: 'Thick Stone & Keeps',
     stats: { power: 5, speed: 1, blast: 3, weight: 5 },
     density: 0.0098,
@@ -272,13 +283,13 @@ export const BIRD_META: Record<BirdType, BirdMeta> = {
   },
   hal: {
     type: 'hal',
-    name: 'Hal',
+    name: 'Arco',
     role: 'Boomerang',
     color: '#16a34a',
     accent: '#86efac',
     abilityLabel: 'Boomerang spin',
     abilityDescription:
-      'A clever green bird with a curved beak who spins backward mid-air to strike behind towering shields.',
+      'A clever emerald flyer with a curved beak who spins backward mid-air to strike behind towering shields.',
     bestAgainst: 'Rear Weak Points',
     stats: { power: 3, speed: 4, blast: 2, weight: 3 },
     density: 0.0043,
@@ -286,13 +297,13 @@ export const BIRD_META: Record<BirdType, BirdMeta> = {
   },
   bubbles: {
     type: 'bubbles',
-    name: 'Bubbles',
+    name: 'Puff',
     role: 'Expander',
     color: '#f97316',
     accent: '#fed7aa',
     abilityLabel: 'Mega inflate',
     abilityDescription:
-      'A small orange bird that puffs up to giant size mid-air, knocking cramped towers and debris apart.',
+      'A tiny amber flyer that puffs up to giant size mid-air, knocking cramped towers and debris apart.',
     bestAgainst: 'Tight Timber Frames',
     stats: { power: 4, speed: 3, blast: 4, weight: 4 },
     density: 0.004,
@@ -300,13 +311,13 @@ export const BIRD_META: Record<BirdType, BirdMeta> = {
   },
   stella: {
     type: 'stella',
-    name: 'Stella',
+    name: 'Pippa',
     role: 'Bubble Striker',
     color: '#ec4899',
     accent: '#fbcfe8',
     abilityLabel: 'Bubble lift',
     abilityDescription:
-      'An optimistic pink bird whose shimmering pink bubbles float blocks and pigs upward before dropping them.',
+      'An upbeat pink flyer whose shimmering bubbles lift blocks and targets skyward before dropping them.',
     bestAgainst: 'Stacked Columns',
     stats: { power: 3, speed: 4, blast: 3, weight: 2 },
     density: 0.004,
@@ -314,13 +325,13 @@ export const BIRD_META: Record<BirdType, BirdMeta> = {
   },
   silver: {
     type: 'silver',
-    name: 'Silver',
+    name: 'Quill',
     role: 'Loop Tactician',
     color: '#94a3b8',
     accent: '#e2e8f0',
     abilityLabel: 'Loop dive',
     abilityDescription:
-      'A quick-witted silver bird who pulls a sharp swooping loop and dives straight down with crushing force.',
+      'A sharp-witted silver ace who pulls a crisp swooping loop and dives straight down with crushing force.',
     bestAgainst: 'High Spires & Stone',
     stats: { power: 4, speed: 5, blast: 2, weight: 3 },
     density: 0.0052,
@@ -393,7 +404,23 @@ export interface GameHudSnapshot {
   difficulty?: DifficultyTier;
   mechanicTag?: string;
   isChallenge?: boolean;
+  abilityLimit?: number;
   windSpeed?: number;
+  peakCombo?: number;
+  blastsTriggered?: number;
+  attempts?: number;
+  bestDestructionPct?: number;
+  bestAccuracyPct?: number;
+  fewestBirdsUsed?: number;
+  rank?: LevelRank;
+  previousBest?: number;
+  accuracyPct?: number;
+  shotsHit?: number;
+  shotsFired?: number;
+  challengeMode?: boolean;
+  challengeLabel?: string;
+  challengeReward?: number;
+  challengeComplete?: boolean;
   bonusObjective?: {
     label: string;
     achieved: boolean;
@@ -407,6 +434,13 @@ export interface LevelProgress {
   bestScore: number;
   completed?: boolean;
   bonusComplete?: boolean;
+  bestDestructionPct?: number;
+  bestAccuracyPct?: number;
+  fewestBirdsUsed?: number;
+  rank?: LevelRank;
+  attempts?: number;
+  challengeComplete?: boolean;
+  challengeBestScore?: number;
 }
 
 export const WORLD_2D = {

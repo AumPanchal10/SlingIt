@@ -1,5 +1,7 @@
 export type GraphicsQuality = 'low' | 'medium' | 'high';
 export type ShakeIntensity = 'off' | 'low' | 'normal' | 'high';
+export type TouchSensitivity = 'low' | 'normal' | 'high';
+export type PinchCalibration = 'easy' | 'normal' | 'firm';
 
 export interface GameSettings {
   masterMuted: boolean;
@@ -10,6 +12,10 @@ export interface GameSettings {
   shakeIntensity: ShakeIntensity;
   reducedMotion: boolean;
   highContrastAim: boolean;
+  touchSensitivity: TouchSensitivity;
+  hapticsEnabled: boolean;
+  handSensitivity: number; // 0.6..1.6
+  pinchCalibration: PinchCalibration;
 }
 
 export const SETTINGS_STORAGE_KEY = 'featherfling2d_settings_v1';
@@ -19,6 +25,18 @@ export const SHAKE_MULTIPLIERS: Record<ShakeIntensity, number> = {
   low: 0.45,
   normal: 1.0,
   high: 1.4,
+};
+
+export const TOUCH_SENSITIVITY_MULTIPLIERS: Record<TouchSensitivity, number> = {
+  low: 0.85,
+  normal: 1.0,
+  high: 1.25,
+};
+
+export const PINCH_THRESHOLDS: Record<PinchCalibration, { grab: number; release: number }> = {
+  easy: { grab: 0.5, release: 0.68 },
+  normal: { grab: 0.42, release: 0.62 },
+  firm: { grab: 0.34, release: 0.54 },
 };
 
 export interface GraphicsPreset {
@@ -78,6 +96,10 @@ export function createDefaultSettings(): GameSettings {
     shakeIntensity: 'normal',
     reducedMotion: detectPrefersReducedMotion(),
     highContrastAim: false,
+    touchSensitivity: 'normal',
+    hapticsEnabled: true,
+    handSensitivity: 1.0,
+    pinchCalibration: 'normal',
   };
 }
 
@@ -90,11 +112,20 @@ export const DEFAULT_SETTINGS: Readonly<GameSettings> = Object.freeze({
   shakeIntensity: 'normal',
   reducedMotion: false,
   highContrastAim: false,
+  touchSensitivity: 'normal',
+  hapticsEnabled: true,
+  handSensitivity: 1.0,
+  pinchCalibration: 'normal',
 });
 
 function clampUnit(value: unknown, fallback: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
   return Math.max(0, Math.min(1, value));
+}
+
+function clampRange(value: unknown, min: number, max: number, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.max(min, Math.min(max, value));
 }
 
 function isGraphicsQuality(value: unknown): value is GraphicsQuality {
@@ -103,6 +134,14 @@ function isGraphicsQuality(value: unknown): value is GraphicsQuality {
 
 function isShakeIntensity(value: unknown): value is ShakeIntensity {
   return value === 'off' || value === 'low' || value === 'normal' || value === 'high';
+}
+
+function isTouchSensitivity(value: unknown): value is TouchSensitivity {
+  return value === 'low' || value === 'normal' || value === 'high';
+}
+
+function isPinchCalibration(value: unknown): value is PinchCalibration {
+  return value === 'easy' || value === 'normal' || value === 'firm';
 }
 
 export function validateSettings(raw: unknown): GameSettings {
@@ -123,6 +162,15 @@ export function validateSettings(raw: unknown): GameSettings {
     reducedMotion: typeof obj.reducedMotion === 'boolean' ? obj.reducedMotion : defaults.reducedMotion,
     highContrastAim:
       typeof obj.highContrastAim === 'boolean' ? obj.highContrastAim : defaults.highContrastAim,
+    touchSensitivity: isTouchSensitivity(obj.touchSensitivity)
+      ? obj.touchSensitivity
+      : defaults.touchSensitivity,
+    hapticsEnabled:
+      typeof obj.hapticsEnabled === 'boolean' ? obj.hapticsEnabled : defaults.hapticsEnabled,
+    handSensitivity: clampRange(obj.handSensitivity, 0.6, 1.6, defaults.handSensitivity),
+    pinchCalibration: isPinchCalibration(obj.pinchCalibration)
+      ? obj.pinchCalibration
+      : defaults.pinchCalibration,
   };
 }
 

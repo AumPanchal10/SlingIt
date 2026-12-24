@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
 import { FeatherFling2DEngine } from './game/engine2d';
 import { isLevelUnlocked, loadProgress } from './game/levels';
-import type { BirdType, GameHudSnapshot } from './game/types';
+import type { BirdType } from './game/types';
 import { createMockCanvas2DContext } from './test/canvasMock';
 
 const trackerMock = vi.hoisted(() => {
@@ -107,6 +107,7 @@ describe('App multi-component integration journeys', () => {
       levelId?: number,
       customBirds?: BirdType[],
     ) {
+      // oxlint-disable-next-line typescript/no-this-alias -- capturing mock receiver instance
       capturedEngine = this;
       return origStartGame.call(this, levelId, customBirds);
     });
@@ -157,10 +158,10 @@ describe('App multi-component integration journeys', () => {
     await user.click(screen.getByRole('button', { name: /flock/i }));
     expect(screen.getByRole('heading', { name: /choose your flock/i })).toBeInTheDocument();
 
-    // Select Bomb and assign it into Slot #1
-    await user.click(screen.getByRole('button', { name: /Bomb Demolitionist/i }));
-    await user.click(screen.getByRole('button', { name: /assign bomb to slot #1/i }));
-    expect(screen.getByRole('button', { name: /select slot 1: bomb/i })).toBeInTheDocument();
+    // Select Cinder and assign it into Slot #1
+    await user.click(screen.getByRole('button', { name: /Cinder Demolitionist/i }));
+    await user.click(screen.getByRole('button', { name: /assign cinder to slot #1/i }));
+    expect(screen.getByRole('button', { name: /select slot 1: cinder/i })).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: /launch level/i }));
 
@@ -169,7 +170,7 @@ describe('App multi-component integration journeys', () => {
     act(() => {
       forceAiming();
     });
-    expect(await screen.findByText('Bomb', { selector: 'span' })).toBeInTheDocument();
+    expect(await screen.findByText('Cinder', { selector: 'span' })).toBeInTheDocument();
     expect(screen.getByText('Shockwave blast')).toBeInTheDocument();
   });
 
@@ -188,13 +189,16 @@ describe('App multi-component integration journeys', () => {
       stars: 2,
       bestScore: 14500,
       completed: true,
+      bestDestructionPct: 0,
+      rank: 'B',
+      attempts: 1,
     });
     expect(isLevelUnlocked(2, progress)).toBe(true);
 
     // Return to level select and verify saved score & unlocked Level 2
     await user.click(screen.getByRole('button', { name: /^levels$/i }));
     expect(screen.getByRole('heading', { name: /select level/i })).toBeInTheDocument();
-    expect(screen.getByText('14,500')).toBeInTheDocument();
+    expect(screen.getByText(/14,500/)).toBeInTheDocument();
     const level2Card = screen.getByRole('button', { name: /sky island perch/i });
     expect(level2Card).not.toBeDisabled();
 
@@ -225,8 +229,8 @@ describe('App multi-component integration journeys', () => {
     render(<App />);
 
     await user.click(screen.getByRole('button', { name: /flock/i }));
-    await user.click(screen.getByRole('button', { name: /Chuck Speedster/i }));
-    await user.click(screen.getByRole('button', { name: /swap chuck/i }));
+    await user.click(screen.getByRole('button', { name: /Zip Speedster/i }));
+    await user.click(screen.getByRole('button', { name: /swap zip/i }));
     await user.click(screen.getByRole('button', { name: /launch level/i }));
 
     const internal = capturedEngine as unknown as {
@@ -261,7 +265,7 @@ describe('App multi-component integration journeys', () => {
     // Restart cleanly clears score and restores full flock
     await user.click(screen.getByRole('button', { name: /restart level/i }));
     expect(internal.score).toBe(0);
-    expect(screen.getByText('Chuck', { selector: 'span' })).toBeInTheDocument();
+    expect(screen.getByText('Zip', { selector: 'span' })).toBeInTheDocument();
     expect(screen.getByText(/3\/3/)).toBeInTheDocument();
   });
 
@@ -378,9 +382,5 @@ describe('App multi-component integration journeys', () => {
     await user.click(exitBtn);
     expect(exitFullscreen).toHaveBeenCalledTimes(1);
     expect(await screen.findByRole('button', { name: /enter fullscreen/i })).toBeInTheDocument();
-
-    // Silence unused type import warning if lint checks strictly
-    const _check: Partial<GameHudSnapshot> = {};
-    expect(_check).toBeDefined();
   });
 });

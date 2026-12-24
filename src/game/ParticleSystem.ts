@@ -265,10 +265,15 @@ export class ParticleSystem {
     count: number,
     shape: ParticleShape,
     speed: number,
+    bias?: { vx?: number; vy?: number; spreadX?: number; spreadY?: number },
   ): void {
     const cap = this.getEffectiveMaxParticles();
     const available = cap - this.particles.length;
     const spawnCount = available < count ? Math.max(0, available) : count;
+    const bvx = bias?.vx ?? 0;
+    const bvy = bias?.vy ?? 0;
+    const spX = bias?.spreadX ?? 0;
+    const spY = bias?.spreadY ?? 0;
     for (let i = 0; i < spawnCount; i++) {
       const a =
         shape === 'dust'
@@ -290,7 +295,11 @@ export class ParticleSystem {
                   ? 0.14
                   : shape === 'splinter'
                     ? 0.31
-                    : 0.28;
+                    : shape === 'glass_shard'
+                      ? 0.27
+                      : shape === 'rect'
+                        ? 0.36
+                        : 0.28;
       const size =
         shape === 'dust'
           ? 9 + Math.random() * 10
@@ -321,15 +330,15 @@ export class ParticleSystem {
                   : 0.65 + Math.random() * 0.6;
 
       const p = this.acquireParticle();
-      p.x = x;
-      p.y = y;
-      p.vx = vxDir * sp;
+      p.x = x + (spX > 0 ? (Math.random() - 0.5) * spX : 0);
+      p.y = y + (spY > 0 ? (Math.random() - 0.5) * spY : 0);
+      p.vx = vxDir * sp + bvx;
       p.vy =
-        shape === 'dust'
+        (shape === 'dust'
           ? -0.6 - Math.random() * 1.6
           : shape === 'bubble'
             ? -1.2 - Math.random() * 2.4 + Math.sin(a) * sp * 0.45
-            : Math.sin(a) * sp - (shape === 'feather' ? 1.4 : 2.2);
+            : Math.sin(a) * sp - (shape === 'feather' ? 1.4 : 2.2)) + bvy;
       p.size = size;
       p.rot = Math.random() * Math.PI * 2;
       p.vRot =
@@ -480,6 +489,10 @@ export class ParticleSystem {
         p.vx += Math.sin(p.life * 10 + p.size) * 0.06 * simScale;
         p.size += simDt * 5.5;
         p.alpha = 0.85 * (1 - p.life / p.maxLife);
+      } else if (p.shape === 'glass_shard') {
+        const base = 1 - p.life / p.maxLife;
+        const glint = 0.72 + 0.28 * Math.sin(p.life * 26 + p.rot * 2);
+        p.alpha = base * glint;
       } else {
         p.alpha = 1 - p.life / p.maxLife;
       }
@@ -490,8 +503,11 @@ export class ParticleSystem {
         p.shape !== 'bubble'
       ) {
         p.y = WORLD_2D.GROUND_Y - 4;
-        p.vy *= -0.35;
-        p.vx *= 0.72;
+        const bounce = p.shape === 'glass_shard' ? -0.44 : p.shape === 'rect' ? -0.22 : -0.34;
+        const drag = p.shape === 'rect' ? 0.58 : p.shape === 'splinter' ? 0.68 : 0.76;
+        p.vy *= bounce;
+        p.vx *= drag;
+        p.vRot *= 0.65;
       }
     }
 

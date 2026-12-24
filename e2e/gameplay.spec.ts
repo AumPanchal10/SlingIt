@@ -69,7 +69,7 @@ test.describe('FeatherFling 2D browser gameplay', () => {
     await expect(page.getByText(/Lv 1/)).toBeVisible();
     await expect(page.getByText(/camera permission denied/i)).toBeVisible();
 
-    await waitForAimingAndDrag(page, 'Red', -85, 35);
+    await waitForAimingAndDrag(page, 'Crimson', -85, 35);
 
     await expect(page.getByText(/Power \d+%/i)).toBeVisible();
     await page.mouse.up();
@@ -110,13 +110,13 @@ test.describe('FeatherFling 2D browser gameplay', () => {
     await page.getByRole('button', { name: /flock/i }).click();
     await expect(page.getByRole('heading', { name: /choose your flock/i })).toBeVisible();
 
-    await page.getByRole('button', { name: /Bomb Demolitionist/i }).click();
-    await page.getByRole('button', { name: /assign bomb to slot #1/i }).click();
-    await expect(page.getByRole('button', { name: /select slot 1: bomb/i })).toBeVisible();
+    await page.getByRole('button', { name: /Cinder Demolitionist/i }).click();
+    await page.getByRole('button', { name: /assign cinder to slot #1/i }).click();
+    await expect(page.getByRole('button', { name: /select slot 1: cinder/i })).toBeVisible();
 
     await page.getByRole('button', { name: /launch level/i }).click();
     await expect(page.getByText(/Lv 1/)).toBeVisible();
-    await expect(page.locator('span', { hasText: /^Bomb$/ })).toBeVisible({ timeout: 5000 });
+    await expect(page.locator('span', { hasText: /^Cinder$/ })).toBeVisible({ timeout: 5000 });
     await expect(page.getByText('Shockwave blast')).toBeVisible();
   });
 
@@ -160,26 +160,27 @@ test.describe('FeatherFling 2D browser gameplay', () => {
     await mockCameraDenied(page);
     await page.goto('/');
 
-    // Swap Chuck into slot 1 so we have an unmistakable mid-air dash ability
+    // Swap Zip into slot 1 so we have an unmistakable mid-air dash ability
     await page.getByRole('button', { name: /flock/i }).click();
-    await page.getByRole('button', { name: /Chuck Speedster/i }).click();
-    await page.getByRole('button', { name: /swap chuck/i }).click();
+    await page.getByRole('button', { name: /Zip Speedster/i }).click();
+    await page.getByRole('button', { name: /swap zip/i }).click();
     await page.getByRole('button', { name: /launch level/i }).click();
 
     await expect(page.getByText(/Lv 1/)).toBeVisible();
-    await waitForAimingAndDrag(page, 'Chuck', -95, 25);
+    await waitForAimingAndDrag(page, 'Zip', -95, 25);
     await page.mouse.up();
 
-    // Trigger Chuck's superspeed dash mid-air via Space
-    await page.waitForTimeout(180);
+    // Wait for Zip's mid-air ability button to become visible, then trigger via Space
+    const dashBtn = page.getByRole('button', { name: /superspeed dash/i });
+    await expect(dashBtn).toBeVisible();
     await page.keyboard.press('Space');
-    await expect(page.getByRole('button', { name: /superspeed dash/i })).toHaveCount(0);
+    await expect(dashBtn).toHaveCount(0);
 
-    // Restart level and verify Chuck + score reset
+    // Restart level and verify Zip + score reset
     await page.getByRole('button', { name: /restart level/i }).click();
     await expect(page.getByText(/Score\s*0/)).toBeVisible();
     await expect(page.getByText(/3\/3/)).toBeVisible();
-    await expect(page.locator('span', { hasText: /^Chuck$/ })).toBeVisible({ timeout: 6000 });
+    await expect(page.locator('span', { hasText: /^Zip$/ })).toBeVisible({ timeout: 6000 });
   });
 
   test('enabling then disabling the camera leaves mouse slingshot controls functional', async ({
@@ -191,16 +192,14 @@ test.describe('FeatherFling 2D browser gameplay', () => {
     await page.getByRole('button', { name: /start game/i }).click();
     await expect(page.getByText(/Lv 1/)).toBeVisible();
 
-    // Cancel setup or turn off active camera depending on whether external WASM CDN finishes loading
-    const disableBtn = page.getByRole('button', {
-      name: /turn off camera|cancel camera setup/i,
-    });
-    if ((await disableBtn.count()) > 0) {
-      await disableBtn.first().click();
-    }
+    // Explicitly verify the active hand-tracking state before turning the camera off
+    const turnOffBtn = page.getByRole('button', { name: /^turn off camera$/i });
+    await expect(turnOffBtn).toBeVisible({ timeout: 25_000 });
+    await expect(page.getByText('No hand seen', { exact: true })).toBeVisible();
+    await turnOffBtn.click();
 
     await expect(page.getByText('Camera off', { exact: true })).toBeVisible();
-    await waitForAimingAndDrag(page, 'Red', -80, 30);
+    await waitForAimingAndDrag(page, 'Crimson', -80, 30);
 
     await expect(page.getByText(/Power \d+%/i)).toBeVisible();
     await page.mouse.up();
@@ -214,7 +213,8 @@ test.describe('FeatherFling 2D browser gameplay', () => {
     await page.goto('/');
     await page.getByRole('button', { name: /start game/i }).click();
     await expect(page.getByText(/Lv 1/)).toBeVisible();
-    await page.waitForTimeout(1600);
+    // Flock dock only renders once the intro pan finishes and gameplay enters aiming
+    await expect(page.locator('span', { hasText: /^Crimson$/ })).toBeVisible({ timeout: 6000 });
 
     const canvas = page.locator('canvas').first();
 
@@ -235,7 +235,7 @@ test.describe('FeatherFling 2D browser gameplay', () => {
 
     // Back to desktop & verify mouse slingshot aiming still responds
     await page.setViewportSize({ width: 1280, height: 720 });
-    await waitForAimingAndDrag(page, 'Red', -80, 25);
+    await waitForAimingAndDrag(page, 'Crimson', -80, 25);
     await expect(page.getByText(/Power \d+%/i)).toBeVisible();
     await page.mouse.up();
   });
@@ -250,6 +250,7 @@ test.describe('FeatherFling 2D browser gameplay', () => {
       Object.defineProperty(Element.prototype, 'requestFullscreen', {
         configurable: true,
         value: function (this: Element) {
+          // oxlint-disable-next-line typescript/no-this-alias -- DOM polyfill records target element
           currentFullscreen = this;
           document.dispatchEvent(new Event('fullscreenchange'));
           return Promise.resolve();

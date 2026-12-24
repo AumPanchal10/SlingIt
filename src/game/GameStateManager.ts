@@ -1,5 +1,5 @@
-import { LEVELS, loadProgress, saveLevelProgress } from './levels';
-import type { GamePhase, LevelDef } from './types';
+import { LEVELS, computeLevelRank, loadProgress, saveLevelProgress } from './levels';
+import type { GamePhase, LevelDef, LevelRank } from './types';
 
 export type ShotEvaluationOutcome = 'continue' | 'victory' | 'next_bird' | 'failed';
 export type IntroStage = 'pan_fort' | 'pan_back' | 'done';
@@ -12,6 +12,14 @@ export class GameStateManager {
   public starsEarned = 0;
   public bonusBirds = 0;
   public isNewBest = false;
+  public previousBest = 0;
+  public lastRank: LevelRank = 'C';
+  public bestDestructionPct = 0;
+  public bestAccuracyPct = 0;
+  public fewestBirdsUsed = 0;
+  public attempts = 0;
+  public challengeComplete = false;
+  public challengeBestScore = 0;
 
   public introTimer = 0;
   public settleTimer = 0;
@@ -26,7 +34,16 @@ export class GameStateManager {
     this.level = def;
 
     const progress = loadProgress();
-    this.bestScore = progress[def.id]?.bestScore ?? 0;
+    const entry = progress[def.id];
+    this.bestScore = entry?.bestScore ?? 0;
+    this.previousBest = this.bestScore;
+    this.bestDestructionPct = entry?.bestDestructionPct ?? 0;
+    this.bestAccuracyPct = entry?.bestAccuracyPct ?? 0;
+    this.fewestBirdsUsed = entry?.fewestBirdsUsed ?? 0;
+    this.attempts = entry?.attempts ?? 0;
+    this.lastRank = entry?.rank ?? 'C';
+    this.challengeComplete = Boolean(entry?.challengeComplete);
+    this.challengeBestScore = entry?.challengeBestScore ?? 0;
     this.score = 0;
     this.starsEarned = 0;
     this.bonusBirds = 0;
@@ -137,11 +154,19 @@ export class GameStateManager {
     bonusBirds: number,
     bonusComplete = false,
     bonusReward = 0,
+    destructionPct = 0,
+    birdsUsed = 0,
+    opts?: {
+      accuracyPct?: number;
+      challengeMode?: boolean;
+      challengeReward?: number;
+    },
   ): {
     alreadyVictory: boolean;
     starsEarned: number;
     isNewBest: boolean;
     bestScore: number;
+    rank: LevelRank;
   } {
     if (this.phase === 'victory') {
       return {
@@ -149,6 +174,7 @@ export class GameStateManager {
         starsEarned: this.starsEarned,
         isNewBest: this.isNewBest,
         bestScore: this.bestScore,
+        rank: this.lastRank,
       };
     }
 
@@ -158,20 +184,40 @@ export class GameStateManager {
     if (bonusComplete && bonusReward > 0) {
       this.score += bonusReward;
     }
+    if (opts?.challengeMode && (opts.challengeReward ?? 0) > 0) {
+      this.score += opts.challengeReward ?? 0;
+    }
 
     const [t1, t2, t3] = this.level.starThresholds;
     this.starsEarned = this.score >= t3 ? 3 : this.score >= t2 ? 2 : this.score >= t1 ? 1 : 0;
+    const rank = computeLevelRank(this.starsEarned, bonusComplete, destructionPct);
+    this.lastRank = rank;
 
     const prevBest = this.bestScore;
+    this.previousBest = prevBest;
     this.isNewBest = this.score > prevBest && this.score > 0;
-    const saved = saveLevelProgress(this.level.id, this.starsEarned, this.score, bonusComplete);
-    this.bestScore = saved[this.level.id]?.bestScore ?? this.score;
+    const saved = saveLevelProgress(this.level.id, this.starsEarned, this.score, bonusComplete, {
+      destructionPct,
+      ...(opts?.accuracyPct !== undefined ? { accuracyPct: opts.accuracyPct } : {}),
+      birdsUsed: birdsUsed >= 1 ? birdsUsed : undefined,
+      rank,
+      ...(opts?.challengeMode ? { challengeComplete: true } : {}),
+    });
+    const entry = saved[this.level.id];
+    this.bestScore = entry?.bestScore ?? this.score;
+    this.bestDestructionPct = entry?.bestDestructionPct ?? destructionPct;
+    this.bestAccuracyPct = entry?.bestAccuracyPct ?? opts?.accuracyPct ?? 0;
+    this.fewestBirdsUsed = entry?.fewestBirdsUsed ?? birdsUsed;
+    this.attempts = entry?.attempts ?? this.attempts + 1;
+    this.challengeComplete = Boolean(entry?.challengeComplete);
+    this.challengeBestScore = entry?.challengeBestScore ?? this.challengeBestScore;
 
     return {
       alreadyVictory: false,
       starsEarned: this.starsEarned,
       isNewBest: this.isNewBest,
       bestScore: this.bestScore,
+      rank,
     };
   }
 

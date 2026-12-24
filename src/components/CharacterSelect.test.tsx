@@ -41,20 +41,20 @@ describe('CharacterSelect component', () => {
     // Default Level 1 unique squad: ['red', 'chuck', 'blues']
     expect(screen.queryByRole('button', { name: /reset default/i })).not.toBeInTheDocument();
 
-    // Red is already in active Slot #1 -> both roster and spotlight buttons disabled
+    // Crimson is already in active Slot #1 -> both roster and spotlight buttons disabled
     expect(screen.getByRole('button', { name: /^in slot #1$/i })).toBeDisabled();
-    expect(screen.getByRole('button', { name: /^red in slot #1$/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /^crimson in slot #1$/i })).toBeDisabled();
 
-    // Select unused Terence and assign to Slot #1 -> ['terence', 'chuck', 'blues']
+    // Select unused Boulda and assign to Slot #1 -> ['terence', 'chuck', 'blues']
     await user.click(screen.getByRole('button', { name: new RegExp(`^${BIRD_META.terence.name}\\b`, 'i') }));
-    await user.click(screen.getByRole('button', { name: /assign terence to slot #1/i }));
+    await user.click(screen.getByRole('button', { name: /assign boulda to slot #1/i }));
 
-    expect(screen.getByRole('button', { name: /select slot 1: terence/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /select slot 1: boulda/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /reset default/i })).toBeInTheDocument();
 
-    // Active slot auto-advanced to #2 (Chuck). Select The Blues (in #3) and swap -> ['terence', 'blues', 'chuck']
+    // Active slot auto-advanced to #2 (Zip). Select Frost Trio (in #3) and swap -> ['terence', 'blues', 'chuck']
     await user.click(screen.getByRole('button', { name: new RegExp(`^${BIRD_META.blues.name}\\b`, 'i') }));
-    await user.click(screen.getByRole('button', { name: /swap the blues \(#3\) to #2/i }));
+    await user.click(screen.getByRole('button', { name: /swap frost trio \(#3\) to #2/i }));
 
     await user.click(screen.getByRole('button', { name: /launch level/i }));
     expect(onLaunch).toHaveBeenCalledWith(1, ['terence', 'blues', 'chuck']);
@@ -69,21 +69,21 @@ describe('CharacterSelect component', () => {
     render(<CharacterSelect levelId={1} onBack={vi.fn()} onLaunch={onLaunch} />);
 
     // Default Level 1 order: ['red', 'chuck', 'blues']
-    // Move slot #3 (The Blues) left twice -> ['blues', 'red', 'chuck']
+    // Move slot #3 (Frost Trio) left twice -> ['blues', 'red', 'chuck']
     await user.click(screen.getByRole('button', { name: 'Move slot 3 left' }));
     await user.click(screen.getByRole('button', { name: 'Move slot 2 left' }));
 
-    expect(screen.getByRole('button', { name: /select slot 1: the blues/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /select slot 1: frost trio/i })).toBeInTheDocument();
 
     // Move slot #1 right once -> ['red', 'blues', 'chuck']
     await user.click(screen.getByRole('button', { name: 'Move slot 1 right' }));
-    expect(screen.getByRole('button', { name: /select slot 2: the blues/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /select slot 2: frost trio/i })).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: /launch level/i }));
     expect(onLaunch).toHaveBeenCalledWith(1, ['red', 'blues', 'chuck']);
 
     await user.click(screen.getByRole('button', { name: /reset default/i }));
-    expect(screen.getByRole('button', { name: /select slot 3: the blues/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /select slot 3: frost trio/i })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /reset default/i })).not.toBeInTheDocument();
   });
 

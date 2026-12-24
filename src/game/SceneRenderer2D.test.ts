@@ -202,5 +202,51 @@ describe('Renderer2D', () => {
     // High quality draws extra wind streak strokes compared to low quality
     expect(strokeSpyHigh.mock.calls.length).toBeGreaterThan(strokeSpyLow.mock.calls.length);
   });
+
+  it('renders high-tension aiming strain, slingshot recoil, and victory/defeat mood vignettes', () => {
+    const renderer = new Renderer2D();
+    const ctx = createMockCanvas2DContext();
+    const particles = new ParticleSystem();
+    const pigBody = Matter.Bodies.circle(900, 480, 21);
+    const pig: PigEntity = {
+      id: 7,
+      type: 'scout',
+      body: pigBody,
+      hp: 20,
+      maxHp: 20,
+      flashTimer: 0,
+      destroyed: false,
+      blinkTimer: 1,
+      blinkDuration: 0,
+    };
+
+    const gradSpy = vi.spyOn(ctx, 'createRadialGradient');
+
+    // High-power aiming (>82%) triggers exertion sweat drop & fork flex
+    renderer.render(
+      ctx,
+      makeInput({
+        isAiming: true,
+        powerPct: 92,
+        pouchX: WORLD_2D.SLING_X - 110,
+        pouchY: WORLD_2D.POUCH_Y + 35,
+        launchVx: 16,
+        launchVy: -6,
+        pigs: [pig],
+      }),
+      particles,
+    );
+
+    const beforeMoodGrads = gradSpy.mock.calls.length;
+
+    // Victory adds golden celebration mood vignette
+    renderer.render(ctx, makeInput({ phase: 'victory', pigs: [] }), particles);
+    const afterVictoryGrads = gradSpy.mock.calls.length;
+    expect(afterVictoryGrads).toBeGreaterThan(beforeMoodGrads);
+
+    // Defeat renders slumped birds, laughing pig, and cool dusk mood vignette
+    renderer.render(ctx, makeInput({ phase: 'failed', pigs: [pig] }), particles);
+    expect(gradSpy.mock.calls.length).toBeGreaterThan(afterVictoryGrads);
+  });
 });
 

@@ -155,4 +155,169 @@ describe('GameHud accessibility & responsive layout', () => {
     expect(screen.getByText('Too short — pull back farther or aim higher')).toBeInTheDocument();
     expect(screen.getByText('50%')).toBeInTheDocument();
   });
+
+  it('displays ability limits, victory mastery rank badge, and next-star nudge', () => {
+    const { rerender } = render(
+      <GameHud
+        hud={{
+          ...BASE_HUD,
+          levelId: 6,
+          levelName: 'Granite Bastion',
+          mechanicTag: 'Challenge · 1 Ability',
+          isChallenge: true,
+          abilityLimit: 1,
+          abilitiesUsed: 0,
+        }}
+        isFullscreen={false}
+        onRestart={vi.fn()}
+        onOpenLevels={vi.fn()}
+        onNextLevel={vi.fn()}
+        onTriggerAbility={vi.fn()}
+        onToggleMute={vi.fn()}
+        onToggleFullscreen={vi.fn()}
+      />,
+    );
+    expect(screen.getByText('1/1 Abil')).toBeInTheDocument();
+
+    rerender(
+      <GameHud
+        hud={{
+          ...BASE_HUD,
+          phase: 'victory',
+          levelId: 1,
+          score: 9500,
+          starsEarned: 1,
+          rank: 'B',
+          peakCombo: 3,
+          blastsTriggered: 2,
+          fewestBirdsUsed: 2,
+          attempts: 2,
+        }}
+        isFullscreen={false}
+        onRestart={vi.fn()}
+        onOpenLevels={vi.fn()}
+        onNextLevel={vi.fn()}
+        onTriggerAbility={vi.fn()}
+        onToggleMute={vi.fn()}
+        onToggleFullscreen={vi.fn()}
+      />,
+    );
+    expect(screen.getByLabelText('Rank B')).toBeInTheDocument();
+    expect(screen.getByText(/pts to 2 stars/i)).toBeInTheDocument();
+    expect(screen.getByText(/Peak Collapse ×3/i)).toBeInTheDocument();
+    expect(screen.getByText(/2 Blasts/i)).toBeInTheDocument();
+    expect(screen.getByText(/Best Clear: 2 birds/i)).toBeInTheDocument();
+  });
+
+  it('shows accuracy, challenge breakdown, missed objective progress, new-best delta, and Challenge CTA', () => {
+    const onStartChallenge = vi.fn();
+    const { rerender } = render(
+      <GameHud
+        hud={{
+          ...BASE_HUD,
+          phase: 'victory',
+          levelId: 2,
+          score: 21500,
+          bestScore: 21500,
+          previousBest: 18000,
+          isNewBest: true,
+          starsEarned: 2,
+          bonusBirds: 1,
+          accuracyPct: 67,
+          bestAccuracyPct: 80,
+          blocksTotal: 10,
+          blocksDestroyed: 6,
+          birdsUsed: 2,
+          birdsTotal: 3,
+          challengeMode: false,
+          challengeLabel: '2 Birds · 1 Ability',
+          bonusObjective: {
+            label: 'Destroy 75% of blocks',
+            achieved: false,
+            reward: 3000,
+            progressText: '60%/75%',
+          },
+        }}
+        isFullscreen={false}
+        onRestart={vi.fn()}
+        onOpenLevels={vi.fn()}
+        onNextLevel={vi.fn()}
+        onTriggerAbility={vi.fn()}
+        onToggleMute={vi.fn()}
+        onToggleFullscreen={vi.fn()}
+        onStartChallenge={onStartChallenge}
+        reducedMotion
+      />,
+    );
+
+    expect(screen.getByText('67%')).toBeInTheDocument();
+    expect(screen.getByText(/Best Acc: 80%/i)).toBeInTheDocument();
+    expect(screen.getByText(/\+3,500 vs prev best/i)).toBeInTheDocument();
+    expect(screen.getByText('60%/75% · Missed')).toBeInTheDocument();
+    const challengeBtn = screen.getByRole('button', { name: /challenge/i });
+    challengeBtn.click();
+    expect(onStartChallenge).toHaveBeenCalledTimes(1);
+
+    // Challenge Victory subtracts challengeReward from Fort Score so breakdown adds up cleanly
+    rerender(
+      <GameHud
+        hud={{
+          ...BASE_HUD,
+          phase: 'victory',
+          levelId: 2,
+          score: 18500,
+          bonusBirds: 1,
+          challengeMode: true,
+          challengeReward: 3000,
+          challengeLabel: '2 Birds · 1 Ability',
+          starsEarned: 2,
+        }}
+        isFullscreen={false}
+        onRestart={vi.fn()}
+        onOpenLevels={vi.fn()}
+        onNextLevel={vi.fn()}
+        onTriggerAbility={vi.fn()}
+        onToggleMute={vi.fn()}
+        onToggleFullscreen={vi.fn()}
+        onStartChallenge={onStartChallenge}
+        reducedMotion
+      />,
+    );
+    expect(screen.getByText('Challenge Clear')).toBeInTheDocument();
+    expect(screen.getByText('12,000')).toBeInTheDocument(); // 18500 - 3500 - 3000 = 12000
+    expect(screen.getByText('+3,000')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^challenge$/i })).not.toBeInTheDocument();
+
+    // Failed dialog shows Accuracy, Birds Used, and Bonus Objective status
+    rerender(
+      <GameHud
+        hud={{
+          ...BASE_HUD,
+          phase: 'failed',
+          pigsAlive: 1,
+          accuracyPct: 50,
+          birdsUsed: 3,
+          birdsTotal: 3,
+          blocksTotal: 10,
+          blocksDestroyed: 4,
+          bonusObjective: {
+            label: 'Trigger a blast',
+            achieved: false,
+            reward: 2500,
+            progressText: '0/1',
+          },
+        }}
+        isFullscreen={false}
+        onRestart={vi.fn()}
+        onOpenLevels={vi.fn()}
+        onNextLevel={vi.fn()}
+        onTriggerAbility={vi.fn()}
+        onToggleMute={vi.fn()}
+        onToggleFullscreen={vi.fn()}
+      />,
+    );
+    expect(screen.getByText('50%')).toBeInTheDocument();
+    expect(screen.getByText('3/3')).toBeInTheDocument();
+    expect(screen.getByText('0/1 · Incomplete')).toBeInTheDocument();
+  });
 });

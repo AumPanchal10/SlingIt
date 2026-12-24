@@ -1,13 +1,14 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import {
   ArrowLeft,
   ChevronLeft,
   ChevronRight,
+  Flame,
   Play,
   RotateCcw,
   Sparkles,
 } from 'lucide-react';
-import { LEVELS, dedupeBirdSquad } from '../game/levels';
+import { LEVELS, dedupeBirdSquad, getChallengeVariant } from '../game/levels';
 import { BIRD_META, BIRD_TYPES, type BirdType } from '../game/types';
 import { BirdPortrait } from './CharacterPortraits';
 import { LevelPreviewSvg } from './LevelPreviewSvg';
@@ -39,25 +40,41 @@ const STAT_ROWS: Array<{
 interface CharacterSelectProps {
   levelId: number;
   onBack: () => void;
-  onLaunch: (levelId: number, squad: BirdType[]) => void;
+  onLaunch: (levelId: number, squad: BirdType[], challengeMode?: boolean) => void;
 }
 
 export function CharacterSelect({ levelId, onBack, onLaunch }: CharacterSelectProps) {
   const level = LEVELS.find((l) => l.id === levelId) ?? LEVELS[0];
-  const slotCount = level.birds.length;
+  const challenge = getChallengeVariant(level);
+
+  const [challengeMode, setChallengeMode] = useState(false);
+  const slotCount = challengeMode ? challenge.birdLimit : level.birds.length;
 
   const [squad, setSquad] = useState<BirdType[]>(() => [...level.birds]);
   const [selectedSlot, setSelectedSlot] = useState(0);
   const [featuredBird, setFeaturedBird] = useState<BirdType>(() => level.birds[0] ?? 'red');
 
-  useEffect(() => {
-    setSquad([...level.birds]);
-    setSelectedSlot(0);
-    setFeaturedBird(level.birds[0] ?? 'red');
-  }, [level]);
-
   const meta = BIRD_META[featuredBird];
-  const isCustomOrder = squad.some((b, i) => b !== level.birds[i]);
+  const baseDefault = challengeMode ? level.birds.slice(0, challenge.birdLimit) : level.birds;
+  const isCustomOrder = squad.some((b, i) => b !== baseDefault[i]);
+
+  const handleToggleMode = (nextChallenge: boolean) => {
+    if (nextChallenge === challengeMode) return;
+    setChallengeMode(nextChallenge);
+    if (nextChallenge) {
+      setSquad((prev) => dedupeBirdSquad(prev.slice(0, challenge.birdLimit), challenge.birdLimit));
+      setSelectedSlot((prev) => Math.min(prev, Math.max(0, challenge.birdLimit - 1)));
+    } else {
+      setSquad((prev) => {
+        const merged = [...prev];
+        for (const b of level.birds) {
+          if (merged.length >= level.birds.length) break;
+          if (!merged.includes(b)) merged.push(b);
+        }
+        return dedupeBirdSquad(merged, level.birds.length);
+      });
+    }
+  };
 
   const handleSelectRosterBird = (type: BirdType) => {
     setFeaturedBird(type);
@@ -100,9 +117,9 @@ export function CharacterSelect({ levelId, onBack, onLaunch }: CharacterSelectPr
   };
 
   const handleResetDefault = () => {
-    setSquad([...level.birds]);
+    setSquad([...baseDefault]);
     setSelectedSlot(0);
-    setFeaturedBird(level.birds[0] ?? 'red');
+    setFeaturedBird(baseDefault[0] ?? 'red');
   };
 
   return (
@@ -120,12 +137,50 @@ export function CharacterSelect({ levelId, onBack, onLaunch }: CharacterSelectPr
           <span>Back</span>
         </button>
 
-        <div className="min-w-0 text-right text-white drop-shadow">
-          <div className="font-display text-base sm:text-xl font-bold text-amber-300 truncate">
-            Lv {level.id} · {level.name}
+        <div className="flex items-center gap-3 min-w-0">
+          <div
+            role="group"
+            aria-label="Level mode"
+            className="pointer-events-auto flex items-center rounded-xl border border-white/15 bg-slate-950/82 p-0.5 text-xs font-semibold"
+          >
+            <button
+              type="button"
+              onClick={() => handleToggleMode(false)}
+              aria-pressed={!challengeMode}
+              className={`min-h-[36px] rounded-lg px-3 py-1 transition-colors cursor-pointer whitespace-nowrap ${
+                !challengeMode
+                  ? 'bg-amber-400 text-slate-950 shadow-sm'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              Standard
+            </button>
+            <button
+              type="button"
+              onClick={() => handleToggleMode(true)}
+              aria-pressed={challengeMode}
+              className={`flex min-h-[36px] items-center gap-1 rounded-lg px-3 py-1 transition-colors cursor-pointer whitespace-nowrap ${
+                challengeMode
+                  ? 'bg-rose-500 text-white shadow-sm'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              <Flame className="h-3.5 w-3.5" />
+              <span>Challenge</span>
+            </button>
           </div>
-          <div className="text-xs font-medium text-slate-200 tabular-nums">
-            {slotCount} birds · {level.pigs.length} {level.pigs.length === 1 ? 'pig' : 'pigs'}
+          <div className="min-w-0 text-right text-white drop-shadow">
+            <div className="font-display text-base sm:text-xl font-bold text-amber-300 truncate">
+              Lv {level.id} · {level.name}
+            </div>
+            <div className="text-xs font-medium text-slate-200 tabular-nums">
+              {slotCount} birds · {level.pigs.length} {level.pigs.length === 1 ? 'pig' : 'pigs'}
+              {challengeMode && (
+                <span className="ml-1.5 text-rose-300 font-semibold">
+                  · +{challenge.reward.toLocaleString()}
+                </span>
+              )}
+            </div>
           </div>
         </div>
       </div>
@@ -204,8 +259,15 @@ export function CharacterSelect({ levelId, onBack, onLaunch }: CharacterSelectPr
               {/* Level preview diorama */}
               <div className="hidden lg:block overflow-hidden rounded-2xl border border-white/12 bg-slate-900">
                 <LevelPreviewSvg level={level} className="h-24 w-full object-cover" />
-                <div className="flex items-center justify-between px-3 py-1.5 text-[11px] font-medium text-slate-300">
-                  <span className="truncate">{level.subtitle}</span>
+                <div className="flex items-center justify-between gap-2 px-3 py-1.5 text-[11px] font-medium text-slate-300">
+                  <span className="truncate">
+                    {challengeMode ? challenge.restrictionText : level.subtitle}
+                  </span>
+                  {challengeMode && (
+                    <span className="shrink-0 font-bold text-rose-300 tabular-nums">
+                      +{challenge.reward.toLocaleString()}
+                    </span>
+                  )}
                 </div>
               </div>
             </div>
@@ -353,24 +415,24 @@ export function CharacterSelect({ levelId, onBack, onLaunch }: CharacterSelectPr
                         </span>
                       </button>
 
-                      <div className="mt-1 flex items-center gap-1">
+                      <div className="mt-1.5 flex items-center gap-1.5">
                         <button
                           type="button"
                           disabled={idx === 0}
                           onClick={() => handleMoveSlot(idx, -1)}
-                          className="flex h-6 w-6 items-center justify-center rounded-md bg-white/10 text-slate-200 hover:bg-white/20 disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed"
+                          className="flex min-h-[34px] min-w-[34px] items-center justify-center rounded-lg bg-white/12 text-slate-100 hover:bg-white/22 disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed"
                           aria-label={`Move slot ${idx + 1} left`}
                         >
-                          <ChevronLeft className="h-3.5 w-3.5" />
+                          <ChevronLeft className="h-4 w-4" />
                         </button>
                         <button
                           type="button"
                           disabled={idx === squad.length - 1}
                           onClick={() => handleMoveSlot(idx, 1)}
-                          className="flex h-6 w-6 items-center justify-center rounded-md bg-white/10 text-slate-200 hover:bg-white/20 disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed"
+                          className="flex min-h-[34px] min-w-[34px] items-center justify-center rounded-lg bg-white/12 text-slate-100 hover:bg-white/22 disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed"
                           aria-label={`Move slot ${idx + 1} right`}
                         >
-                          <ChevronRight className="h-3.5 w-3.5" />
+                          <ChevronRight className="h-4 w-4" />
                         </button>
                       </div>
                     </div>
@@ -381,11 +443,26 @@ export function CharacterSelect({ levelId, onBack, onLaunch }: CharacterSelectPr
 
             <button
               type="button"
-              onClick={() => onLaunch(level.id, dedupeBirdSquad(squad, slotCount))}
-              className="font-display flex min-h-[54px] shrink-0 items-center justify-center gap-2 rounded-2xl bg-gradient-to-b from-amber-300 via-amber-400 to-orange-500 px-8 py-3 text-lg font-bold text-slate-950 shadow-[0_10px_24px_rgba(245,158,11,0.35)] border-b-4 border-orange-700 hover:brightness-105 active:translate-y-0.5 transition-all cursor-pointer whitespace-nowrap"
+              onClick={() => {
+                const finalSquad = dedupeBirdSquad(squad, slotCount);
+                if (challengeMode) {
+                  onLaunch(level.id, finalSquad, true);
+                } else {
+                  onLaunch(level.id, finalSquad);
+                }
+              }}
+              className={`font-display flex min-h-[54px] shrink-0 items-center justify-center gap-2 rounded-2xl px-8 py-3 text-lg font-bold shadow-[0_10px_24px_rgba(245,158,11,0.35)] border-b-4 hover:brightness-105 active:translate-y-0.5 transition-all cursor-pointer whitespace-nowrap ${
+                challengeMode
+                  ? 'bg-gradient-to-b from-rose-400 via-rose-500 to-orange-600 text-white border-rose-900'
+                  : 'bg-gradient-to-b from-amber-300 via-amber-400 to-orange-500 text-slate-950 border-orange-700'
+              }`}
             >
-              <Play className="h-5 w-5 fill-slate-950" />
-              <span>Launch Level</span>
+              {challengeMode ? (
+                <Flame className="h-5 w-5" />
+              ) : (
+                <Play className="h-5 w-5 fill-slate-950" />
+              )}
+              <span>{challengeMode ? 'Launch Challenge' : 'Launch Level'}</span>
             </button>
           </div>
         </div>

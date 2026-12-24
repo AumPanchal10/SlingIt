@@ -1,13 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { BirdGuideModal } from './components/BirdGuideModal';
 import { CharacterSelect } from './components/CharacterSelect';
 import { GameHud } from './components/GameHud';
 import { SettingsModal } from './components/SettingsModal';
 import { StartMenu } from './components/StartMenu';
+import { TutorialCoach } from './components/TutorialCoach';
 import { WebcamPreview } from './components/WebcamPreview';
 import { soundEngine } from './game/audio';
 import { FeatherFling2DEngine } from './game/engine2d';
 import { HandTracker } from './game/handTracker';
 import { loadProgress } from './game/levels';
+import {
+  hasCompletedTutorial,
+  markTutorialCompleted,
+  resetTutorial,
+  type TutorialStep,
+} from './game/onboarding';
 import {
   loadSettings,
   resetSettings,
@@ -67,6 +75,19 @@ export default function App() {
   const [customizingLevelId, setCustomizingLevelId] = useState<number | null>(null);
   const [settings, setSettings] = useState<GameSettings>(() => loadSettings());
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [guideBird, setGuideBird] = useState<BirdType | null | 'closed'>('closed');
+  const [tutorialStep, setTutorialStep] = useState<TutorialStep | null>(() =>
+    hasCompletedTutorial() ? null : 'aim',
+  );
+  const tutorialStepRef = useRef<TutorialStep | null>(tutorialStep);
+  const [isTouchDevice] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+    try {
+      return window.matchMedia('(pointer: coarse)').matches;
+    } catch {
+      return false;
+    }
+  });
   const [characterSelectReturnTo, setCharacterSelectReturnTo] = useState<'menu' | 'level_select'>(
     'menu',
   );
@@ -80,6 +101,32 @@ export default function App() {
       setHud(snapshot);
       if (snapshot.phase === 'victory') {
         setProgress(loadProgress());
+      }
+      const curStep = tutorialStepRef.current;
+      if (curStep !== null && snapshot.levelId === 1) {
+        if (
+          curStep === 'aim' &&
+          snapshot.phase === 'aiming' &&
+          snapshot.isAiming &&
+          snapshot.powerPct >= 15
+        ) {
+          tutorialStepRef.current = 'release';
+          setTutorialStep('release');
+        } else if (curStep === 'release' && snapshot.phase === 'launched') {
+          tutorialStepRef.current = 'ability';
+          setTutorialStep('ability');
+        } else if (
+          curStep === 'ability' &&
+          (snapshot.abilityState === 'active' ||
+            snapshot.abilityState === 'used' ||
+            snapshot.phase === 'settling' ||
+            snapshot.phase === 'victory' ||
+            snapshot.phase === 'failed')
+        ) {
+          markTutorialCompleted();
+          tutorialStepRef.current = 'done';
+          setTutorialStep('done');
+        }
       }
     });
     engine.applySettings(loadSettings());
@@ -136,12 +183,30 @@ export default function App() {
     };
   }, []);
 
-  // Keep engine, audio, and reduced-motion DOM attribute synchronized with settings
+  // Keep engine, audio, hand tracker calibration, and reduced-motion DOM attribute synchronized with settings
   useEffect(() => {
     document.documentElement.dataset.reducedMotion = settings.reducedMotion ? 'true' : 'false';
     engineRef.current?.applySettings(settings);
+    trackerRef.current?.setPinchCalibration?.(settings.pinchCalibration);
     saveSettings(settings);
   }, [settings]);
+
+  // Keep tutorial ref & canvas pull-back ghost cue synchronized
+  useEffect(() => {
+    tutorialStepRef.current = tutorialStep;
+    const showPullGuide =
+      tutorialStep === 'aim' && hud.levelId === 1 && hud.phase === 'aiming' && !hud.isAiming;
+    engineRef.current?.setShowPullGuide?.(showPullGuide);
+  }, [tutorialStep, hud.levelId, hud.phase, hud.isAiming]);
+
+  useEffect(() => {
+    if (tutorialStep !== 'done') return;
+    const timer = window.setTimeout(() => {
+      tutorialStepRef.current = null;
+      setTutorialStep(null);
+    }, 2400);
+    return () => window.clearTimeout(timer);
+  }, [tutorialStep]);
 
   const handleAttachWebcam = useCallback(
     (video: HTMLVideoElement | null, overlay: HTMLCanvasElement | null) => {
@@ -181,18 +246,21 @@ export default function App() {
     [],
   );
 
-  const handleLaunchCustomSquad = useCallback((levelId: number, squad: BirdType[]) => {
-    setCustomizingLevelId(null);
-    soundEngine.unlock();
-    engineRef.current?.startGame(levelId, squad);
-    if (
-      !cameraDisabledByUserRef.current &&
-      trackerRef.current &&
-      trackerRef.current.getStatus() === 'idle'
-    ) {
-      void trackerRef.current.start();
-    }
-  }, []);
+  const handleLaunchCustomSquad = useCallback(
+    (levelId: number, squad: BirdType[], challengeMode?: boolean) => {
+      setCustomizingLevelId(null);
+      soundEngine.unlock();
+      engineRef.current?.startGame(levelId, squad, challengeMode);
+      if (
+        !cameraDisabledByUserRef.current &&
+        trackerRef.current &&
+        trackerRef.current.getStatus() === 'idle'
+      ) {
+        void trackerRef.current.start();
+      }
+    },
+    [],
+  );
 
   const handleRetryCamera = useCallback(() => {
     cameraDisabledByUserRef.current = false;
@@ -232,16 +300,51 @@ export default function App() {
     setSettings(fresh);
   }, []);
 
+  const handleSkipTutorial = useCallback(() => {
+    markTutorialCompleted();
+    tutorialStepRef.current = null;
+    setTutorialStep(null);
+    engineRef.current?.setShowPullGuide?.(false);
+  }, []);
+
+  const handleReplayTutorial = useCallback(() => {
+    resetTutorial();
+    tutorialStepRef.current = 'aim';
+    setTutorialStep('aim');
+    setSettingsOpen(false);
+    setCustomizingLevelId(null);
+    engineRef.current?.startGame(1);
+  }, []);
+
   const showMenu = hud.phase === 'menu' || hud.phase === 'level_select';
+  const showTutorial =
+    !showMenu &&
+    tutorialStep !== null &&
+    hud.levelId === 1 &&
+    hud.phase !== 'intro' &&
+    hud.phase !== 'victory' &&
+    hud.phase !== 'failed';
 
   return (
     <div className="relative h-[100dvh] w-full overflow-hidden bg-sky-200 select-none">
-      {/* Isolated 2D Canvas container */}
-      <div ref={mountRef} className="h-full w-full cursor-grab active:cursor-grabbing" />
+      {/* Isolated 2D Canvas container with clean cold-load fallback */}
+      <div
+        ref={mountRef}
+        className="flex h-full w-full items-center justify-center bg-gradient-to-b from-sky-300 via-sky-200 to-emerald-200 cursor-grab active:cursor-grabbing"
+      >
+        <div
+          role="status"
+          aria-live="polite"
+          className="rounded-2xl bg-slate-950/70 px-5 py-3 text-sm font-semibold text-white shadow-lg"
+        >
+          Loading FeatherFling 2D...
+        </div>
+      </div>
 
       {/* Start Menu, Level Select & Character Select */}
       {showMenu && customizingLevelId !== null && (
         <CharacterSelect
+          key={customizingLevelId}
           levelId={customizingLevelId}
           onBack={() => {
             setCustomizingLevelId(null);
@@ -268,6 +371,7 @@ export default function App() {
           onBackToMenu={() => engineRef.current?.openMenu()}
           onToggleFullscreen={handleToggleFullscreen}
           onOpenSettings={() => setSettingsOpen(true)}
+          onOpenGuide={() => setGuideBird('red')}
         />
       )}
 
@@ -288,8 +392,19 @@ export default function App() {
             onToggleFullscreen={handleToggleFullscreen}
             onTogglePrecisionAim={() => engineRef.current?.togglePrecisionAim()}
             onOpenSettings={() => setSettingsOpen(true)}
+            onOpenBirdGuide={(bird) => setGuideBird(bird ?? 'red')}
+            onStartChallenge={() => engineRef.current?.startChallengeLevel?.()}
             reducedMotion={settings.reducedMotion}
           />
+
+          {/* Interactive non-blocking first-time tutorial coach (Level 1) */}
+          {showTutorial && (
+            <TutorialCoach
+              step={tutorialStep}
+              isTouch={isTouchDevice}
+              onSkip={handleSkipTutorial}
+            />
+          )}
 
           {/* Compact Webcam Hand Tracking Preview (tucked beneath top bar on phones) */}
           <div className="pointer-events-none fixed top-[4.5rem] left-2.5 sm:top-auto sm:bottom-4 sm:left-4 z-20">
@@ -309,6 +424,15 @@ export default function App() {
         </>
       )}
 
+      {/* Flock Ability Guide Modal */}
+      {guideBird !== 'closed' && (
+        <BirdGuideModal
+          initialBird={guideBird}
+          reducedMotion={settings.reducedMotion}
+          onClose={() => setGuideBird('closed')}
+        />
+      )}
+
       {/* Global Settings Modal */}
       {settingsOpen && (
         <SettingsModal
@@ -316,6 +440,7 @@ export default function App() {
           onChange={setSettings}
           onReset={handleResetSettings}
           onClose={() => setSettingsOpen(false)}
+          onReplayTutorial={handleReplayTutorial}
         />
       )}
     </div>

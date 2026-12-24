@@ -1,4 +1,4 @@
-import Matter from 'matter-js';
+import type Matter from 'matter-js';
 import { soundEngine } from './audio';
 import { BirdAbilitySystem } from './BirdAbilitySystem';
 import {
@@ -11,11 +11,13 @@ import {
 import { GameStateManager } from './GameStateManager';
 import { InputController } from './InputController';
 import { ParticleSystem, type ParticlePoolStats } from './ParticleSystem';
-import { dedupeBirdSquad } from './levels';
+import { PhysicsController } from './PhysicsController';
+import { dedupeBirdSquad, getChallengeVariant } from './levels';
 import { Renderer2D } from './SceneRenderer2D';
 import {
   GRAPHICS_CONFIG,
   SHAKE_MULTIPLIERS,
+  TOUCH_SENSITIVITY_MULTIPLIERS,
   createDefaultSettings,
   type GameSettings,
 } from './settings';
@@ -63,9 +65,9 @@ export class FeatherFling2DEngine {
   private readonly state = new GameStateManager();
   private readonly renderer = new Renderer2D();
   private readonly input: InputController;
+  private readonly physics: PhysicsController;
 
-  // Matter.js 2D physics
-  private physics!: Matter.Engine;
+  // Entity lookup maps
   private bodyToBlock = new Map<number, BlockEntity>();
   private bodyToPig = new Map<number, PigEntity>();
 
@@ -102,11 +104,15 @@ export class FeatherFling2DEngine {
   private birdsUsed = 0;
   private abilitiesUsed = 0;
   private blastsTriggered = 0;
+  private peakCombo = 0;
   private currentWindX = 0;
   private currentShotHitPig = false;
   private currentShotHitBlock = false;
   private currentShotHitTnt = false;
   private currentShotAbilityUsed = false;
+  private currentShotCounted = false;
+  private shotsHit = 0;
+  private challengeMode = false;
   private currentShotMaxX = 0;
   private shotFeedback = '';
   private abilityFeedbackTimer = 0;
@@ -124,6 +130,7 @@ export class FeatherFling2DEngine {
   private lastHudSnapshot: GameHudSnapshot | null = null;
   private tabHidden = typeof document !== 'undefined' ? document.hidden : false;
   private disposed = false;
+  private showPullGuide = false;
   private settings: GameSettings = createDefaultSettings();
 
   constructor(container: HTMLElement, onHudUpdate: (snapshot: GameHudSnapshot) => void) {
@@ -145,6 +152,9 @@ export class FeatherFling2DEngine {
       hasLoadedBird: () => this.loadedBirdType !== null,
       isPrecisionAim: () => this.precisionAim,
       getViewportWidth: () => this.viewW,
+      getTouchSensitivity: () => TOUCH_SENSITIVITY_MULTIPLIERS[this.settings.touchSensitivity],
+      getHandSensitivity: () => this.settings.handSensitivity,
+      isHapticsEnabled: () => this.settings.hapticsEnabled,
       screenToWorld: (sx, sy) => this.screenToWorld(sx, sy),
       onTriggerAbility: () => this.triggerBirdAbility(),
       onLaunchBird: () => this.launchBird(),
@@ -157,7 +167,18 @@ export class FeatherFling2DEngine {
     });
 
     this.handleResize();
-    this.initPhysics();
+    this.physics = new PhysicsController({
+      onCollisionStart: (pairs) => {
+        if (
+          this.state.phase === 'menu' ||
+          this.state.phase === 'intro' ||
+          this.state.phase === 'level_select'
+        ) {
+          return;
+        }
+        this.collisions.enqueuePairs(pairs);
+      },
+    });
     this.loadLevel(1, 'menu');
     this.input.bind();
 
@@ -167,6 +188,7 @@ export class FeatherFling2DEngine {
     }
   }
 
+  // oxlint-disable-next-line no-unused-private-class-members -- accessed in engine/integration tests
   private get score(): number {
     return this.state.score;
   }
@@ -222,6 +244,21 @@ export class FeatherFling2DEngine {
     this.pushHud(true);
   }
 
+  public setShowPullGuide(show: boolean): void {
+    this.showPullGuide = show;
+  }
+
+  private pulseHaptic(durationMs: number): void {
+    if (!this.settings.hapticsEnabled) return;
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      try {
+        navigator.vibrate(durationMs);
+      } catch {
+        // Ignore browsers blocking vibration without gesture
+      }
+    }
+  }
+
   private addHitStop = (duration: number): void => {
     this.hitStopTimer = Math.max(this.hitStopTimer, duration);
   };
@@ -271,9 +308,10 @@ export class FeatherFling2DEngine {
       addShake: this.addShake,
       addHitStop: this.addHitStop,
       triggerSlowMo: this.triggerSlowMo,
+      deferChainReactions: true,
       onShotEvent: this.onShotEvent,
-      spawnBurst: (x, y, color, count, shape, speed) =>
-        this.particles.spawnBurst(x, y, color, count, shape, speed),
+      spawnBurst: (x, y, color, count, shape, speed, bias) =>
+        this.particles.spawnBurst(x, y, color, count, shape, speed, bias),
       spawnRing: (x, y, radius, maxRadius, alpha, color, opts) =>
         this.particles.spawnRing(x, y, radius, maxRadius, alpha, color, opts),
       spawnStreak: (x, y, angle, color, count, length) =>
@@ -320,22 +358,16 @@ export class FeatherFling2DEngine {
         const dy = bird.body.position.y - oy;
         const d = Math.max(0.01, Math.hypot(dx, dy));
         const spd = Math.max(12, bird.body.speed * 1.15);
-        Matter.Body.setVelocity(bird.body, {
-          x: (dx / d) * spd + 1.5,
-          y: (dy / d) * spd - 1.2,
-        });
+        this.physics.setVelocity(bird.body, (dx / d) * spd + 1.5, (dy / d) * spd - 1.2);
       }
     } else {
+      const ix = bird ? bird.body.position.x : ox;
+      const iy = bird ? bird.body.position.y : oy;
       soundEngine.playImpact('stone', 0.9);
-      this.particles.spawnBurst(
-        bird ? bird.body.position.x : ox,
-        bird ? bird.body.position.y : oy,
-        '#fde047',
-        6,
-        'ember',
-        5.8,
-      );
-      this.addShake(6);
+      this.particles.spawnRing(ix, iy, 6, 48, 0.85, '#fde047', { lineWidth: 4, growSpeed: 18 });
+      this.particles.spawnBurst(ix, iy, '#fde047', 6, 'ember', 5.8);
+      this.addShake(6.5);
+      this.addHitStop(0.025);
     }
   };
 
@@ -343,9 +375,7 @@ export class FeatherFling2DEngine {
     if (plat.detached) return;
     plat.detached = true;
     plat.detachTimer = 0.6;
-    Matter.Body.setStatic(plat.body, false);
-    Matter.Sleeping.set(plat.body, false);
-    Matter.Body.setVelocity(plat.body, { x: 0, y: 1.5 });
+    this.physics.releaseSuspendedBody(plat.body);
     this.collisions.wakeAll(this.getCollisionContext());
     soundEngine.playImpact('wood', 0.9);
     this.particles.spawnBurst(plat.body.position.x, plat.body.position.y - plat.h * 0.5, '#cbd5e1', 8, 'shard', 4.5);
@@ -353,64 +383,26 @@ export class FeatherFling2DEngine {
     this.addPopupScore(300, plat.body.position.x, plat.body.position.y - 36, 'SNAPPED!', '#fde047', 1.12);
   }
 
-  private initPhysics(): void {
-    this.physics = Matter.Engine.create({
-      enableSleeping: true,
-      positionIterations: 8,
-      velocityIterations: 6,
-    });
-    this.physics.gravity.x = 0;
-    this.physics.gravity.y = 1.0;
-    this.physics.gravity.scale = WORLD_2D.GRAVITY_SCALE;
-
-    // Ground slab (top edge exactly at WORLD_2D.GROUND_Y!)
-    const ground = Matter.Bodies.rectangle(
-      WORLD_2D.WIDTH * 0.5,
-      WORLD_2D.GROUND_Y + 60,
-      WORLD_2D.WIDTH * 3,
-      120,
-      {
-        isStatic: true,
-        friction: 0.85,
-        restitution: 0.25,
-        label: 'ground',
-      },
-    );
-    Matter.Composite.add(this.physics.world, ground);
-
-    // Queue collisions safely — NEVER mutate world inside collisionStart!
-    Matter.Events.on(this.physics, 'collisionStart', (event) => {
-      if (
-        this.state.phase === 'menu' ||
-        this.state.phase === 'intro' ||
-        this.state.phase === 'level_select'
-      ) {
-        return;
-      }
-      this.collisions.enqueuePairs(event.pairs);
-    });
-  }
-
   private clearLevel(): void {
     for (const plat of this.platforms) {
-      Matter.Composite.remove(this.physics.world, plat.body);
+      this.physics.removeBody(plat.body);
     }
     for (const obs of this.obstacles) {
-      Matter.Composite.remove(this.physics.world, obs.body);
+      this.physics.removeBody(obs.body);
     }
     for (const blk of this.blocks) {
-      Matter.Composite.remove(this.physics.world, blk.body);
+      this.physics.removeBody(blk.body);
     }
     for (const pig of this.pigs) {
-      Matter.Composite.remove(this.physics.world, pig.body);
+      this.physics.removeBody(pig.body);
     }
     if (this.activeBird) {
-      Matter.Composite.remove(this.physics.world, this.activeBird.body);
+      this.physics.removeBody(this.activeBird.body);
       this.activeBird = null;
     }
     for (const eb of this.extraBirds) {
       if (eb.visible) {
-        Matter.Composite.remove(this.physics.world, eb.body);
+        this.physics.removeBody(eb.body);
       }
     }
 
@@ -435,24 +427,31 @@ export class FeatherFling2DEngine {
     levelId: number,
     targetPhase: GamePhase = 'intro',
     customBirds?: BirdType[] | null,
+    challengeMode = false,
   ): void {
     this.clearLevel();
     const def = this.state.loadLevelState(levelId, targetPhase);
+    this.challengeMode = challengeMode;
+    const challenge = getChallengeVariant(def);
+    const maxBirds = challengeMode ? challenge.birdLimit : def.birds.length;
     soundEngine.setTheme(def.theme);
     if (customBirds && customBirds.length > 0) {
-      const sanitized = dedupeBirdSquad(customBirds, def.birds.length);
+      const sanitized = dedupeBirdSquad(customBirds, maxBirds);
       this.activeSquadOverride = sanitized.slice();
       this.birdsQueue = sanitized.slice();
     } else if (customBirds === null) {
       this.activeSquadOverride = null;
-      this.birdsQueue = dedupeBirdSquad(def.birds, def.birds.length);
+      this.birdsQueue = dedupeBirdSquad(def.birds, maxBirds);
     } else {
-      this.birdsQueue = dedupeBirdSquad(def.birds, def.birds.length);
+      this.birdsQueue = dedupeBirdSquad(def.birds, maxBirds);
     }
     this.birdsTotal = this.birdsQueue.length;
     this.birdsUsed = 0;
+    this.shotsHit = 0;
+    this.currentShotCounted = false;
     this.abilitiesUsed = 0;
     this.blastsTriggered = 0;
+    this.peakCombo = 0;
     this.currentWindX = def.wind?.forceX ?? 0;
     this.shotFeedback = '';
     this.resetAim();
@@ -479,13 +478,7 @@ export class FeatherFling2DEngine {
   }
 
   private spawnPlatform(pl: PlatformDef): void {
-    const body = Matter.Bodies.rectangle(pl.x, pl.topY + pl.h / 2, pl.w, pl.h, {
-      isStatic: true,
-      density: 0.005,
-      friction: 0.9,
-      restitution: 0.16,
-      label: pl.kind === 'suspended' ? 'platform:suspended' : 'ground',
-    });
+    const body = this.physics.createPlatformBody(pl);
     this.platforms.push({
       ...pl,
       body,
@@ -496,26 +489,11 @@ export class FeatherFling2DEngine {
       detached: false,
       detachTimer: 0,
     });
-    Matter.Composite.add(this.physics.world, body);
   }
 
   private spawnObstacle(ob: ObstacleDef): void {
-    const body =
-      ob.kind === 'bumper'
-        ? Matter.Bodies.circle(ob.x, ob.y, ob.r ?? 24, {
-            isStatic: true,
-            restitution: 1.18,
-            friction: 0.15,
-            label: 'obstacle:bumper',
-          })
-        : Matter.Bodies.rectangle(ob.x, ob.y, ob.w ?? 24, ob.h ?? 150, {
-            isStatic: true,
-            restitution: 0.55,
-            friction: 0.3,
-            label: 'obstacle:iron_pillar',
-          });
+    const body = this.physics.createObstacleBody(ob);
     this.obstacles.push({ ...ob, body, bounceTimer: 0 });
-    Matter.Composite.add(this.physics.world, body);
   }
 
   private spawnBlock(
@@ -527,13 +505,6 @@ export class FeatherFling2DEngine {
     angle: number,
     shape: BlockShape = 'rect',
   ): void {
-    const densityMap: Record<BlockMaterial, number> = {
-      wood: 0.0018,
-      glass: 0.0011,
-      stone: 0.0042,
-      tnt: 0.0016,
-      barrel: 0.0017,
-    };
     const hpMap: Record<BlockMaterial, number> = {
       wood: 22,
       glass: 9,
@@ -544,17 +515,7 @@ export class FeatherFling2DEngine {
     const areaScale = Math.max(0.85, Math.sqrt((w * h) / 2200));
     const maxHp = hpMap[material] * areaScale;
 
-    const body = Matter.Bodies.rectangle(x, y, w, h, {
-      angle,
-      density: densityMap[material],
-      friction: material === 'glass' ? 0.35 : 0.72,
-      restitution: material === 'glass' ? 0.14 : 0.08,
-      frictionAir: 0.012,
-      sleepThreshold: 75,
-      label: `block:${material}`,
-    });
-    Matter.Sleeping.set(body, true);
-
+    const body = this.physics.createBlockBody(x, y, w, h, material, angle);
     const entity: BlockEntity = {
       id: this.nextEntityId++,
       material,
@@ -570,21 +531,11 @@ export class FeatherFling2DEngine {
     };
     this.blocks.push(entity);
     this.bodyToBlock.set(body.id, entity);
-    Matter.Composite.add(this.physics.world, body);
   }
 
   private spawnPig(x: number, y: number, type: PigType): void {
     const stats = PIG_STATS[type];
-    const body = Matter.Bodies.circle(x, y, stats.radius, {
-      density: stats.density,
-      friction: 0.65,
-      restitution: 0.22,
-      frictionAir: 0.016,
-      sleepThreshold: 75,
-      label: `pig:${type}`,
-    });
-    Matter.Sleeping.set(body, true);
-
+    const body = this.physics.createPigBody(x, y, type);
     const entity: PigEntity = {
       id: this.nextEntityId++,
       type,
@@ -598,7 +549,6 @@ export class FeatherFling2DEngine {
     };
     this.pigs.push(entity);
     this.bodyToPig.set(body.id, entity);
-    Matter.Composite.add(this.physics.world, body);
   }
 
   private countAlivePigs = (): number => {
@@ -614,21 +564,27 @@ export class FeatherFling2DEngine {
     this.input.centerPouch();
   }
 
-  public startGame(levelId?: number, customBirds?: BirdType[]): void {
+  public startGame(levelId?: number, customBirds?: BirdType[], challengeMode = false): void {
     soundEngine.unlock();
-    this.loadLevel(levelId ?? this.state.level.id, 'intro', customBirds ?? null);
+    this.loadLevel(levelId ?? this.state.level.id, 'intro', customBirds ?? null, challengeMode);
+    soundEngine.startMusic();
+  }
+
+  public startChallengeLevel(levelId?: number): void {
+    soundEngine.unlock();
+    this.loadLevel(levelId ?? this.state.level.id, 'aiming', null, true);
     soundEngine.startMusic();
   }
 
   public restartLevel(): void {
     soundEngine.unlock();
-    this.loadLevel(this.state.level.id, 'aiming', this.activeSquadOverride);
+    this.loadLevel(this.state.level.id, 'aiming', this.activeSquadOverride, this.challengeMode);
     soundEngine.startMusic();
   }
 
   public nextLevel(): void {
     soundEngine.unlock();
-    this.loadLevel(this.state.getNextLevelId(), 'intro', null);
+    this.loadLevel(this.state.getNextLevelId(), 'intro', null, false);
     soundEngine.startMusic();
   }
 
@@ -668,19 +624,16 @@ export class FeatherFling2DEngine {
 
     this.input.updateLaunchVector();
     const type = this.loadedBirdType;
-    const meta = BIRD_META[type];
     this.loadedBirdType = null;
     this.particles.clearTrail();
 
-    const body = Matter.Bodies.circle(this.input.pouchX, this.input.pouchY, meta.radius, {
-      density: meta.density,
-      restitution: 0.42,
-      friction: 0.45,
-      frictionAir: WORLD_2D.AIR_DRAG,
-      label: `bird:${type}`,
-    });
-    Matter.Body.setVelocity(body, { x: this.input.launchVx, y: this.input.launchVy });
-    Matter.Composite.add(this.physics.world, body);
+    const body = this.physics.createBirdBody(
+      this.input.pouchX,
+      this.input.pouchY,
+      this.input.launchVx,
+      this.input.launchVy,
+      type,
+    );
 
     this.activeBird = {
       type,
@@ -701,6 +654,7 @@ export class FeatherFling2DEngine {
     this.currentShotHitBlock = false;
     this.currentShotHitTnt = false;
     this.currentShotAbilityUsed = false;
+    this.currentShotCounted = false;
     this.currentShotMaxX = this.input.pouchX;
     this.predictedTarget = 'none';
     this.abilityFeedbackTimer = 0;
@@ -709,7 +663,21 @@ export class FeatherFling2DEngine {
     this.collisions.resetCombo();
 
     const powerRatio = Math.min(1, pull / WORLD_2D.MAX_PULL);
+    this.pulseHaptic(22);
+    soundEngine.playSlingSnap(powerRatio);
     soundEngine.playLaunch(powerRatio, type);
+    if (powerRatio >= 0.4) {
+      this.particles.spawnRing(
+        WORLD_2D.SLING_X,
+        WORLD_2D.POUCH_Y,
+        10,
+        46 + powerRatio * 28,
+        0.52,
+        'rgba(255, 255, 255, 0.85)',
+        { lineWidth: 3.5, growSpeed: 18 },
+      );
+      this.particles.spawnBurst(WORLD_2D.SLING_X, WORLD_2D.POUCH_Y, '#fef3c7', 4, 'dust', 3.4);
+    }
     this.abilities.spawnLaunchFX(
       type,
       this.input.pouchX,
@@ -734,7 +702,43 @@ export class FeatherFling2DEngine {
     this.pushHud(true);
   }
 
+  private getActiveAbilityLimit(): number | undefined {
+    if (this.challengeMode) {
+      return getChallengeVariant(this.state.level).abilityLimit;
+    }
+    return this.state.level.abilityLimit;
+  }
+
+  private recordCurrentShotAccuracy(): void {
+    if (this.currentShotCounted || this.birdsUsed === 0) return;
+    this.currentShotCounted = true;
+    if (this.currentShotHitPig || this.currentShotHitBlock || this.currentShotHitTnt) {
+      this.shotsHit++;
+    }
+  }
+
+  private getAccuracyPct(): number {
+    if (this.birdsUsed <= 0) return 0;
+    return Math.min(100, Math.round((this.shotsHit / this.birdsUsed) * 100));
+  }
+
   public triggerBirdAbility(): void {
+    const abilityLimit = this.getActiveAbilityLimit();
+    if (
+      abilityLimit !== undefined &&
+      this.abilitiesUsed >= abilityLimit &&
+      this.state.phase === 'launched' &&
+      this.activeBird &&
+      !this.activeBird.abilityUsed
+    ) {
+      this.state.setHint(
+        abilityLimit === 0 ? 'No abilities allowed' : `Ability limit reached (${abilityLimit})`,
+        1.4,
+      );
+      this.pushHud(true);
+      return;
+    }
+
     const activated = this.abilities.tryActivate(this.state.phase, this.activeBird, {
       world: this.physics.world,
       addShake: this.addShake,
@@ -755,16 +759,7 @@ export class FeatherFling2DEngine {
           this.getCollisionContext(),
         ),
       spawnExtraBird: (type, x, y, vx, vy) => {
-        const meta = BIRD_META[type];
-        const body = Matter.Bodies.circle(x, y, meta.radius, {
-          density: meta.density,
-          restitution: 0.42,
-          friction: 0.45,
-          frictionAir: WORLD_2D.AIR_DRAG,
-          label: `bird:${type}:extra`,
-        });
-        Matter.Body.setVelocity(body, { x: vx, y: vy });
-        Matter.Composite.add(this.physics.world, body);
+        const body = this.physics.createBirdBody(x, y, vx, vy, type, true);
         this.extraBirds.push({
           type,
           body,
@@ -775,15 +770,7 @@ export class FeatherFling2DEngine {
         });
       },
       spawnEgg: (x, y, vx, vy) => {
-        const body = Matter.Bodies.circle(x, y, 14, {
-          density: 0.0052,
-          restitution: 0.2,
-          friction: 0.4,
-          frictionAir: 0.001,
-          label: 'bird:egg',
-        });
-        Matter.Body.setVelocity(body, { x: vx, y: vy });
-        Matter.Composite.add(this.physics.world, body);
+        const body = this.physics.createEggBody(x, y, vx, vy);
         this.extraBirds.push({
           type: 'matilda',
           body,
@@ -796,46 +783,19 @@ export class FeatherFling2DEngine {
       applyRadialPush: (x, y, radius, forceX, forceY, damage = 0, liftMode = false) => {
         const colCtx = this.getCollisionContext();
         this.collisions.wakeAll(colCtx);
-        for (const blk of this.blocks) {
-          if (blk.destroyed) continue;
-          const dx = blk.body.position.x - x;
-          const dy = blk.body.position.y - y;
-          const dist = Math.hypot(dx, dy);
-          if (dist < radius && dist > 0.001) {
-            Matter.Sleeping.set(blk.body, false);
-            const falloff = 1 - dist / radius;
-            if (liftMode) {
-              Matter.Body.setVelocity(blk.body, {
-                x: blk.body.velocity.x + (dx / dist) * 3.5 * falloff,
-                y: -9.5 * falloff - 2.5,
-              });
-            } else {
-              const f = falloff * forceX * Math.max(0.55, blk.body.mass * 0.22);
-              Matter.Body.applyForce(blk.body, blk.body.position, {
-                x: (dx / dist) * f,
-                y: (dy / dist) * f - forceY * falloff * 0.12,
-              });
-            }
-            if (damage > 0) this.collisions.damageBlock(blk, damage * falloff, colCtx);
-          }
-        }
-        for (const pig of this.pigs) {
-          if (pig.destroyed) continue;
-          const dx = pig.body.position.x - x;
-          const dy = pig.body.position.y - y;
-          const dist = Math.hypot(dx, dy);
-          if (dist < radius && dist > 0.001) {
-            Matter.Sleeping.set(pig.body, false);
-            const falloff = 1 - dist / radius;
-            if (liftMode) {
-              Matter.Body.setVelocity(pig.body, {
-                x: (dx / dist) * 4.5 * falloff,
-                y: -10.5 * falloff - 2,
-              });
-            }
-            if (damage > 0) this.collisions.damagePig(pig, damage * falloff, colCtx);
-          }
-        }
+        this.physics.applyRadialPush(
+          x,
+          y,
+          radius,
+          forceX,
+          forceY,
+          this.blocks,
+          this.pigs,
+          damage,
+          liftMode,
+          (blk, amount) => this.collisions.damageBlock(blk, amount, colCtx),
+          (pig, amount) => this.collisions.damagePig(pig, amount, colCtx),
+        );
       },
       addPopupScore: this.addPopupScore,
     });
@@ -844,6 +804,7 @@ export class FeatherFling2DEngine {
       this.currentShotAbilityUsed = true;
       this.abilityFeedbackTimer = 0.9;
       this.abilityCallout = this.abilities.getAbilityCallout(this.activeBird.type);
+      this.pulseHaptic(18);
       this.pushHud(true);
     }
   }
@@ -974,8 +935,7 @@ export class FeatherFling2DEngine {
           if (Math.abs(dx) > 0.001 || Math.abs(dy) > 0.001) {
             const halfW = pl.w * 0.5 + 10;
             const prevTop = pl.curTopY;
-            Matter.Body.setPosition(pl.body, { x: nextX, y: nextTopY + pl.h / 2 });
-            Matter.Body.setVelocity(pl.body, { x: dx, y: dy });
+            this.physics.moveKinematicBody(pl.body, nextX, nextTopY + pl.h / 2, dx, dy);
             pl.curX = nextX;
             pl.curTopY = nextTopY;
             pl.x = nextX;
@@ -988,8 +948,7 @@ export class FeatherFling2DEngine {
               const bx = blk.body.position.x;
               const bBot = blk.body.position.y + blk.h * 0.5;
               if (Math.abs(bx - nextX) <= halfW && bBot >= prevTop - 16 && bBot <= prevTop + 26) {
-                Matter.Sleeping.set(blk.body, false);
-                Matter.Body.translate(blk.body, { x: dx, y: dy });
+                this.physics.carryBody(blk.body, dx, dy);
               }
             }
             for (let pIdx = 0; pIdx < this.pigs.length; pIdx++) {
@@ -999,8 +958,7 @@ export class FeatherFling2DEngine {
               const px = pig.body.position.x;
               const pBot = pig.body.position.y + pr;
               if (Math.abs(px - nextX) <= halfW && pBot >= prevTop - 16 && pBot <= prevTop + 26) {
-                Matter.Sleeping.set(pig.body, false);
-                Matter.Body.translate(pig.body, { x: dx, y: dy });
+                this.physics.carryBody(pig.body, dx, dy);
               }
             }
           }
@@ -1010,23 +968,21 @@ export class FeatherFling2DEngine {
       // Apply wind force to airborne birds during active flight
       if (this.currentWindX !== 0 && this.state.phase === 'launched') {
         if (this.activeBird && this.activeBird.visible) {
-          Matter.Body.applyForce(this.activeBird.body, this.activeBird.body.position, {
-            x: this.currentWindX * this.activeBird.body.mass * 0.35,
-            y: 0,
-          });
+          this.physics.applyWindForce(this.activeBird.body, this.currentWindX);
         }
         for (let i = 0; i < this.extraBirds.length; i++) {
           const eb = this.extraBirds[i];
           if (!eb.visible || eb.isEgg) continue;
-          Matter.Body.applyForce(eb.body, eb.body.position, {
-            x: this.currentWindX * eb.body.mass * 0.35,
-            y: 0,
-          });
+          this.physics.applyWindForce(eb.body, this.currentWindX);
         }
       }
 
-      Matter.Engine.update(this.physics, WORLD_2D.STEP_MS);
+      this.physics.step(WORLD_2D.STEP_MS);
       this.collisions.flush(this.getCollisionContext());
+      const comboNow = this.collisions.getComboCount();
+      if (comboNow > this.peakCombo) {
+        this.peakCombo = comboNow;
+      }
     }
 
     // Check if an airborne bird snaps a suspended platform's overhead cable
@@ -1072,11 +1028,12 @@ export class FeatherFling2DEngine {
     this.state.tickHint(rawDt);
     this.collisions.tickCombo(rawDt);
     if (this.slingRecoil > 0) {
-      this.slingRecoil = Math.max(0, this.slingRecoil - rawDt * 2.8);
+      this.slingRecoil = Math.max(0, this.slingRecoil - rawDt * 2.1);
     }
 
-    // Off-screen bounds cleanup & impact flash timers
+    // Off-screen bounds cleanup, primed explosive fuses & impact flash timers
     const colCtx = this.getCollisionContext();
+    this.collisions.tickBlockFuses(simDt, colCtx);
     for (let i = 0; i < this.blocks.length; i++) {
       const blk = this.blocks[i];
       if (blk.destroyed) continue;
@@ -1207,10 +1164,10 @@ export class FeatherFling2DEngine {
         this.saveLastShotGhost();
         this.evaluateShotFeedback(this.activeBird?.type ?? null);
         if (this.activeBird && this.activeBird.visible) {
-          Matter.Composite.remove(this.physics.world, this.activeBird.body);
+          this.physics.removeBody(this.activeBird.body);
         }
         for (const eb of this.extraBirds) {
-          if (eb.visible) Matter.Composite.remove(this.physics.world, eb.body);
+          if (eb.visible) this.physics.removeBody(eb.body);
         }
         this.extraBirds = [];
         this.activeBird = null;
@@ -1223,6 +1180,7 @@ export class FeatherFling2DEngine {
         this.state.markFailed();
         this.particles.spawnBurst(WORLD_2D.SLING_X, WORLD_2D.POUCH_Y - 20, '#94a3b8', 10, 'circle', 3.2);
         soundEngine.playFail();
+        soundEngine.playPigLaugh();
         this.pushHud(true);
       }
     }
@@ -1258,6 +1216,7 @@ export class FeatherFling2DEngine {
   }
 
   private evaluateShotFeedback(birdType: BirdType | null): void {
+    this.recordCurrentShotAccuracy();
     const { minX, maxX } = this.getFortBounds();
     let msg = '';
     if (this.currentShotHitTnt) {
@@ -1331,20 +1290,45 @@ export class FeatherFling2DEngine {
   }
 
   private finishVictory(): void {
+    this.recordCurrentShotAccuracy();
     const bonusBirds = this.birdsQueue.length + (this.loadedBirdType ? 1 : 0);
     const bonusStatus = this.evaluateBonusObjective(bonusBirds);
     const bonusComplete = Boolean(bonusStatus?.achieved);
     const bonusReward = bonusComplete ? (bonusStatus?.reward ?? 0) : 0;
-    const result = this.state.finishVictory(bonusBirds, bonusComplete, bonusReward);
+    const challenge = getChallengeVariant(this.state.level);
+    const challengeReward = this.challengeMode ? challenge.reward : 0;
+    const destructionPct =
+      this.blocks.length > 0
+        ? Math.min(100, Math.round((this.countDestroyedBlocks() / this.blocks.length) * 100))
+        : 0;
+    const accuracyPct = this.birdsUsed > 0 ? this.getAccuracyPct() : undefined;
+    const result = this.state.finishVictory(
+      bonusBirds,
+      bonusComplete,
+      bonusReward,
+      destructionPct,
+      this.birdsUsed,
+      {
+        ...(accuracyPct !== undefined ? { accuracyPct } : {}),
+        challengeMode: this.challengeMode,
+        challengeReward,
+      },
+    );
     if (result.alreadyVictory) return;
 
-    // Celebratory particle burst over the cleared fort
+    // Celebratory particle burst + golden shockwave ring over the cleared fort
     const cx = 1020;
     const cy = 360;
     if (result.starsEarned >= 1) {
+      this.particles.spawnRing(cx, cy, 16, 175, 0.85, '#fde047', {
+        lineWidth: 8,
+        fillColor: 'rgba(250, 204, 21, 0.14)',
+        growSpeed: 9,
+      });
       this.particles.spawnBurst(cx, cy, '#facc15', 18, 'rect', 7.5);
       this.particles.spawnBurst(cx - 120, cy + 20, '#38bdf8', 12, 'rect', 6.5);
       this.particles.spawnBurst(cx + 120, cy + 20, '#4ade80', 12, 'rect', 6.5);
+      this.particles.spawnBurst(cx, cy - 30, '#fef08a', 10, 'star', 6.2);
     } else {
       this.particles.spawnBurst(cx, cy, '#e2e8f0', 14, 'circle', 5.2);
     }
@@ -1388,6 +1372,9 @@ export class FeatherFling2DEngine {
         slingRecoil: this.slingRecoil,
         graphicsQuality: this.settings.graphicsQuality,
         highContrastAim: this.settings.highContrastAim,
+        touchDrag: this.input.touchDrag,
+        showPullGuide: this.showPullGuide,
+        reducedMotion: this.settings.reducedMotion,
       },
       this.particles,
     );
@@ -1409,7 +1396,13 @@ export class FeatherFling2DEngine {
     const pigsTotal = this.pigs.length;
     const activeBird =
       this.state.phase === 'launched' ? (this.activeBird?.type ?? null) : this.loadedBirdType;
-    const abilityReady = this.abilities.isAbilityReady(this.state.phase, this.activeBird);
+    const abilityLimit = this.getActiveAbilityLimit();
+    const challenge = getChallengeVariant(this.state.level);
+    const challengeReward = this.challengeMode ? challenge.reward : 0;
+    const accuracyPct = this.getAccuracyPct();
+    const abilityLimitReached = abilityLimit !== undefined && this.abilitiesUsed >= abilityLimit;
+    const abilityReady =
+      !abilityLimitReached && this.abilities.isAbilityReady(this.state.phase, this.activeBird);
     const slowMotion = this.state.isSlowMotionActive();
     const muted = soundEngine.isMuted();
 
@@ -1463,6 +1456,21 @@ export class FeatherFling2DEngine {
       prev.birdsUsed === this.birdsUsed &&
       prev.birdsTotal === this.birdsTotal &&
       prev.abilitiesUsed === this.abilitiesUsed &&
+      prev.abilityLimit === abilityLimit &&
+      prev.peakCombo === this.peakCombo &&
+      prev.blastsTriggered === this.blastsTriggered &&
+      prev.attempts === this.state.attempts &&
+      prev.bestDestructionPct === this.state.bestDestructionPct &&
+      prev.bestAccuracyPct === this.state.bestAccuracyPct &&
+      prev.fewestBirdsUsed === this.state.fewestBirdsUsed &&
+      prev.rank === this.state.lastRank &&
+      prev.previousBest === this.state.previousBest &&
+      prev.accuracyPct === accuracyPct &&
+      prev.shotsHit === this.shotsHit &&
+      prev.shotsFired === this.birdsUsed &&
+      prev.challengeMode === this.challengeMode &&
+      prev.challengeReward === challengeReward &&
+      prev.challengeComplete === this.state.challengeComplete &&
       prev.predictedTarget === this.predictedTarget &&
       prev.shotFeedback === this.shotFeedback &&
       prev.precisionAim === this.precisionAim &&
@@ -1538,6 +1546,22 @@ export class FeatherFling2DEngine {
       birdsUsed: this.birdsUsed,
       birdsTotal: this.birdsTotal,
       abilitiesUsed: this.abilitiesUsed,
+      abilityLimit,
+      peakCombo: this.peakCombo,
+      blastsTriggered: this.blastsTriggered,
+      attempts: this.state.attempts,
+      bestDestructionPct: this.state.bestDestructionPct,
+      bestAccuracyPct: this.state.bestAccuracyPct,
+      fewestBirdsUsed: this.state.fewestBirdsUsed,
+      rank: this.state.lastRank,
+      previousBest: this.state.previousBest,
+      accuracyPct,
+      shotsHit: this.shotsHit,
+      shotsFired: this.birdsUsed,
+      challengeMode: this.challengeMode,
+      challengeLabel: challenge.label,
+      challengeReward,
+      challengeComplete: this.state.challengeComplete,
       predictedTarget: this.predictedTarget,
       shotFeedback: this.shotFeedback,
       abilityState,
@@ -1546,8 +1570,8 @@ export class FeatherFling2DEngine {
       precisionAim: this.precisionAim,
       comboCount,
       difficulty: this.state.level.difficulty,
-      mechanicTag: this.state.level.mechanicTag,
-      isChallenge: this.state.level.isChallenge,
+      mechanicTag: this.challengeMode ? `Challenge · ${challenge.label}` : this.state.level.mechanicTag,
+      isChallenge: this.challengeMode || this.state.level.isChallenge,
       windSpeed,
       bonusObjective,
     };
@@ -1605,6 +1629,6 @@ export class FeatherFling2DEngine {
     this.input.dispose();
     this.clearLevel();
     this.collisions.resetProfile();
-    Matter.Engine.clear(this.physics);
+    this.physics.dispose();
   }
 }

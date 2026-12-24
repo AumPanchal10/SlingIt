@@ -407,5 +407,121 @@ describe('CollisionSystem', () => {
     expect(collisions.getProfileSnapshot().flushCount).toBe(0);
     Matter.Engine.clear(engine);
   });
+
+  it('staggers TNT-to-barrel chain reactions with fuse timers and awards CHAIN bonus', () => {
+    const engine = Matter.Engine.create();
+    const ctx = makeContext(engine.world);
+    ctx.deferChainReactions = true;
+    const collisions = new CollisionSystem();
+
+    const tntBody = Matter.Bodies.rectangle(500, 500, 42, 42);
+    const barrelBody = Matter.Bodies.rectangle(590, 500, 38, 46);
+    const beamBody = Matter.Bodies.rectangle(420, 480, 120, 18);
+    Matter.Composite.add(engine.world, [tntBody, barrelBody, beamBody]);
+
+    const tnt: BlockEntity = {
+      id: 1,
+      material: 'tnt',
+      body: tntBody,
+      w: 42,
+      h: 42,
+      hp: 7,
+      maxHp: 7,
+      damageStage: 0,
+      flashTimer: 0,
+      destroyed: false,
+    };
+    const barrel: BlockEntity = {
+      id: 2,
+      material: 'barrel',
+      body: barrelBody,
+      w: 38,
+      h: 46,
+      hp: 6,
+      maxHp: 6,
+      damageStage: 0,
+      flashTimer: 0,
+      destroyed: false,
+    };
+    const beam: BlockEntity = {
+      id: 3,
+      material: 'wood',
+      body: beamBody,
+      w: 120,
+      h: 18,
+      hp: 90,
+      maxHp: 90,
+      damageStage: 0,
+      flashTimer: 0,
+      destroyed: false,
+    };
+    ctx.blocks.push(tnt, barrel, beam);
+    ctx.bodyToBlock.set(tntBody.id, tnt);
+    ctx.bodyToBlock.set(barrelBody.id, barrel);
+    ctx.bodyToBlock.set(beamBody.id, beam);
+
+    collisions.destroyBlock(tnt, true, ctx);
+
+    // TNT explodes immediately, barrel enters primed fuse state, beam picks up spin torque
+    expect(tnt.destroyed).toBe(true);
+    expect(barrel.destroyed).toBe(false);
+    expect(barrel.fuseTimer).toBeGreaterThan(0);
+    expect(Math.abs(beamBody.angularVelocity)).toBeGreaterThan(0.05);
+
+    // Advancing fuse timer detonates the barrel with CHAIN ×2 bonus
+    collisions.tickBlockFuses(0.5, ctx);
+    expect(barrel.destroyed).toBe(true);
+    expect(collisions.getChainCount()).toBe(2);
+    expect(ctx.addPopupScore).toHaveBeenCalledWith(
+      2200,
+      barrelBody.position.x,
+      barrelBody.position.y,
+      'CHAIN ×2 BARREL BOOM! +2200',
+      '#f97316',
+      1.38,
+    );
+
+    Matter.Engine.clear(engine);
+  });
+
+  it('applies heavy stone crushing bonus against wood beams and pigs', () => {
+    const engine = Matter.Engine.create();
+    const ctx = makeContext(engine.world);
+    const collisions = new CollisionSystem();
+
+    const makeBlock = (id: number, material: BlockEntity['material'], x: number, y: number, hp: number) => {
+      const body = Matter.Bodies.rectangle(x, y, 40, 40);
+      Matter.Composite.add(engine.world, body);
+      const blk: BlockEntity = {
+        id,
+        material,
+        body,
+        w: 40,
+        h: 40,
+        hp,
+        maxHp: hp,
+        damageStage: 0,
+        flashTimer: 0,
+        destroyed: false,
+      };
+      ctx.blocks.push(blk);
+      ctx.bodyToBlock.set(body.id, blk);
+      return blk;
+    };
+
+    const woodFromWood = makeBlock(1, 'wood', 100, 140, 40);
+    const strikerWood = makeBlock(2, 'wood', 100, 100, 40);
+    const woodFromStone = makeBlock(3, 'wood', 300, 140, 40);
+    const strikerStone = makeBlock(4, 'stone', 300, 100, 40);
+    Matter.Body.setVelocity(strikerWood.body, { x: 0, y: 5 });
+    Matter.Body.setVelocity(strikerStone.body, { x: 0, y: 5 });
+
+    collisions.processCollision(strikerWood.body, woodFromWood.body, 5, ctx);
+    collisions.processCollision(strikerStone.body, woodFromStone.body, 5, ctx);
+
+    expect(woodFromStone.hp).toBeLessThan(woodFromWood.hp);
+
+    Matter.Engine.clear(engine);
+  });
 });
 

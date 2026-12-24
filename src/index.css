@@ -21,6 +21,10 @@
 
   button:focus-visible,
   [role="tab"]:focus-visible,
+  [role="radio"]:focus-visible,
+  [role="switch"]:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
   a:focus-visible {
     outline: 3px solid #fde047;
     outline-offset: 2px;
@@ -356,7 +360,9 @@
   .animate-showcase-hal,
   .animate-showcase-bubbles,
   .animate-showcase-stella,
-  .animate-showcase-silver {
+  .animate-showcase-silver,
+  .animate-pulse,
+  .animate-spin {
     animation: none !important;
   }
 }
@@ -382,7 +388,9 @@
 [data-reduced-motion="true"] .animate-showcase-hal,
 [data-reduced-motion="true"] .animate-showcase-bubbles,
 [data-reduced-motion="true"] .animate-showcase-stella,
-[data-reduced-motion="true"] .animate-showcase-silver {
+[data-reduced-motion="true"] .animate-showcase-silver,
+[data-reduced-motion="true"] .animate-pulse,
+[data-reduced-motion="true"] .animate-spin {
   animation: none !important;
 }
 

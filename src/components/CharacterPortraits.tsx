@@ -107,7 +107,7 @@ export function BirdPortrait({ type, className = 'h-8 w-8', title }: BirdPortrai
         )}
       </defs>
 
-      {/* Sibling triplet silhouettes peeking behind The Blues (Jay, Jake & Jim) */}
+      {/* Sibling triplet silhouettes peeking behind Frost Trio (Pip, Kip & Flip) */}
       {type === 'blues' && (
         <g opacity="0.92">
           <circle cx="-18" cy="-10" r="11" fill="#0ea5e9" stroke="#0f172a" strokeWidth="2.4" />

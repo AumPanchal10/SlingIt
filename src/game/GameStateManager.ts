@@ -14,6 +14,7 @@ export class GameStateManager {
   public isNewBest = false;
   public previousBest = 0;
   public lastRank: LevelRank = 'C';
+  public bestRank: LevelRank | undefined = undefined;
   public bestDestructionPct = 0;
   public bestAccuracyPct = 0;
   public fewestBirdsUsed = 0;
@@ -41,7 +42,8 @@ export class GameStateManager {
     this.bestAccuracyPct = entry?.bestAccuracyPct ?? 0;
     this.fewestBirdsUsed = entry?.fewestBirdsUsed ?? 0;
     this.attempts = entry?.attempts ?? 0;
-    this.lastRank = entry?.rank ?? 'C';
+    this.bestRank = entry?.rank;
+    this.lastRank = 'C';
     this.challengeComplete = Boolean(entry?.challengeComplete);
     this.challengeBestScore = entry?.challengeBestScore ?? 0;
     this.score = 0;
@@ -184,27 +186,45 @@ export class GameStateManager {
     if (bonusComplete && bonusReward > 0) {
       this.score += bonusReward;
     }
-    if (opts?.challengeMode && (opts.challengeReward ?? 0) > 0) {
-      this.score += opts.challengeReward ?? 0;
+    const baseScore = this.score;
+    const challengeReward = opts?.challengeMode ? Math.max(0, opts.challengeReward ?? 0) : 0;
+    if (challengeReward > 0) {
+      this.score += challengeReward;
     }
 
     const [t1, t2, t3] = this.level.starThresholds;
-    this.starsEarned = this.score >= t3 ? 3 : this.score >= t2 ? 2 : this.score >= t1 ? 1 : 0;
-    const rank = computeLevelRank(this.starsEarned, bonusComplete, destructionPct);
+    // Stars and mastery rank for normal progression use baseScore so challenge bonus rewards
+    // never overwrite normal-mode records incorrectly.
+    const scoredForProgress = opts?.challengeMode ? baseScore : this.score;
+    this.starsEarned =
+      scoredForProgress >= t3 ? 3 : scoredForProgress >= t2 ? 2 : scoredForProgress >= t1 ? 1 : 0;
+    const rank = computeLevelRank(
+      this.starsEarned,
+      bonusComplete,
+      destructionPct,
+      opts?.accuracyPct ?? 0,
+    );
     this.lastRank = rank;
 
     const prevBest = this.bestScore;
     this.previousBest = prevBest;
-    this.isNewBest = this.score > prevBest && this.score > 0;
-    const saved = saveLevelProgress(this.level.id, this.starsEarned, this.score, bonusComplete, {
-      destructionPct,
-      ...(opts?.accuracyPct !== undefined ? { accuracyPct: opts.accuracyPct } : {}),
-      birdsUsed: birdsUsed >= 1 ? birdsUsed : undefined,
-      rank,
-      ...(opts?.challengeMode ? { challengeComplete: true } : {}),
-    });
+    this.isNewBest = scoredForProgress > prevBest && scoredForProgress > 0;
+    const saved = saveLevelProgress(
+      this.level.id,
+      this.starsEarned,
+      this.score,
+      bonusComplete,
+      {
+        destructionPct,
+        ...(opts?.accuracyPct !== undefined ? { accuracyPct: opts.accuracyPct } : {}),
+        birdsUsed: birdsUsed >= 1 ? birdsUsed : undefined,
+        rank,
+        ...(opts?.challengeMode ? { challengeComplete: true, baseScore } : {}),
+      },
+    );
     const entry = saved[this.level.id];
-    this.bestScore = entry?.bestScore ?? this.score;
+    this.bestScore = entry?.bestScore ?? baseScore;
+    this.bestRank = entry?.rank ?? rank;
     this.bestDestructionPct = entry?.bestDestructionPct ?? destructionPct;
     this.bestAccuracyPct = entry?.bestAccuracyPct ?? opts?.accuracyPct ?? 0;
     this.fewestBirdsUsed = entry?.fewestBirdsUsed ?? birdsUsed;

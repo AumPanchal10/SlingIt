@@ -19,8 +19,37 @@ describe('TutorialCoach', () => {
     await user.click(screen.getByRole('button', { name: /skip tutorial/i }));
     expect(onSkip).toHaveBeenCalledTimes(1);
 
+    rerender(<TutorialCoach step="ability" isTouch={false} abilityUnavailable onSkip={onSkip} />);
+    expect(screen.getByText(/ability unavailable/i)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /continue/i }));
+    expect(onSkip).toHaveBeenCalledTimes(2);
+
     rerender(<TutorialCoach step="done" onSkip={onSkip} />);
     expect(screen.getByText(/you’re ready!/i)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /skip tutorial/i })).not.toBeInTheDocument();
+  });
+
+  it('shows contextual gesture demo copy and respects reducedMotion', () => {
+    const { container, rerender } = render(
+      <TutorialCoach step="aim" isTouch={false} reducedMotion={false} onSkip={vi.fn()} />,
+    );
+    expect(screen.getByText('Pull back')).toBeInTheDocument();
+    expect(container.querySelector('.animate-tutorial-pull')).not.toBeNull();
+
+    rerender(<TutorialCoach step="aim" isTouch reducedMotion onSkip={vi.fn()} />);
+    expect(screen.getByText('Drag back')).toBeInTheDocument();
+    expect(container.querySelector('.animate-tutorial-pull')).toBeNull();
+
+    rerender(<TutorialCoach step="release" isTouch={false} reducedMotion={false} onSkip={vi.fn()} />);
+    expect(screen.getByText('Release to fire')).toBeInTheDocument();
+    expect(container.querySelector('.animate-tutorial-release')).not.toBeNull();
+
+    rerender(<TutorialCoach step="ability" isTouch reducedMotion={false} onSkip={vi.fn()} />);
+    expect(screen.getByText('Tap mid-air')).toBeInTheDocument();
+    expect(container.querySelector('.animate-tutorial-tap')).not.toBeNull();
+
+    rerender(<TutorialCoach step="ability" isTouch={false} reducedMotion onSkip={vi.fn()} />);
+    expect(screen.getByText('Click or Space')).toBeInTheDocument();
+    expect(container.querySelector('.animate-tutorial-tap')).toBeNull();
   });
 });

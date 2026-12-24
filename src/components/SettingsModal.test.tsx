@@ -101,4 +101,35 @@ describe('SettingsModal', () => {
     fireEvent.click(screen.getByRole('button', { name: /replay first-time tutorial/i }));
     expect(onReplayTutorial).toHaveBeenCalledTimes(1);
   });
+
+  it('traps Tab focus inside the modal and restores focus to opener on close', () => {
+    const opener = document.createElement('button');
+    opener.textContent = 'Open Settings';
+    document.body.appendChild(opener);
+    opener.focus();
+    expect(opener).toHaveFocus();
+
+    const { unmount } = render(
+      <SettingsModal
+        settings={{ ...DEFAULT_SETTINGS }}
+        onChange={vi.fn()}
+        onReset={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const closeBtn = screen.getByRole('button', { name: /close settings/i });
+    const doneBtn = screen.getByRole('button', { name: /^done$/i });
+    expect(closeBtn).toHaveFocus();
+
+    fireEvent.keyDown(window, { key: 'Tab', shiftKey: true });
+    expect(doneBtn).toHaveFocus();
+
+    fireEvent.keyDown(window, { key: 'Tab' });
+    expect(closeBtn).toHaveFocus();
+
+    unmount();
+    expect(opener).toHaveFocus();
+    opener.remove();
+  });
 });

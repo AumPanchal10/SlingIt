@@ -115,14 +115,7 @@ export default function App() {
         } else if (curStep === 'release' && snapshot.phase === 'launched') {
           tutorialStepRef.current = 'ability';
           setTutorialStep('ability');
-        } else if (
-          curStep === 'ability' &&
-          (snapshot.abilityState === 'active' ||
-            snapshot.abilityState === 'used' ||
-            snapshot.phase === 'settling' ||
-            snapshot.phase === 'victory' ||
-            snapshot.phase === 'failed')
-        ) {
+        } else if (curStep === 'ability' && snapshot.abilityState === 'used') {
           markTutorialCompleted();
           tutorialStepRef.current = 'done';
           setTutorialStep('done');
@@ -324,6 +317,12 @@ export default function App() {
     hud.phase !== 'intro' &&
     hud.phase !== 'victory' &&
     hud.phase !== 'failed';
+  const tutorialAbilityUnavailable =
+    tutorialStep === 'ability' &&
+    (hud.abilityLimit === 0 ||
+      (hud.abilityLimit !== undefined && (hud.abilitiesUsed ?? 0) >= hud.abilityLimit) ||
+      hud.phase === 'settling' ||
+      (hud.phase === 'launched' && !hud.abilityReady && hud.abilityState === 'none'));
 
   return (
     <div className="relative h-[100dvh] w-full overflow-hidden bg-sky-200 select-none">
@@ -355,6 +354,7 @@ export default function App() {
             }
           }}
           onLaunch={handleLaunchCustomSquad}
+          reducedMotion={settings.reducedMotion}
         />
       )}
 
@@ -402,6 +402,8 @@ export default function App() {
             <TutorialCoach
               step={tutorialStep}
               isTouch={isTouchDevice}
+              abilityUnavailable={tutorialAbilityUnavailable}
+              reducedMotion={settings.reducedMotion}
               onSkip={handleSkipTutorial}
             />
           )}

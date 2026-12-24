@@ -16,7 +16,7 @@ import {
   Wind,
   Zap,
 } from 'lucide-react';
-import { LEVELS } from '../game/levels';
+import { getRankBreakdown, LEVELS } from '../game/levels';
 import {
   BIRD_META,
   type BirdType,
@@ -156,6 +156,12 @@ export function GameHud({
   const abilitiesLeft =
     abilityLimit !== undefined ? Math.max(0, abilityLimit - abilitiesUsed) : null;
   const rank: LevelRank = hud.rank ?? 'C';
+  const rankBreakdown = getRankBreakdown(
+    hud.starsEarned,
+    Boolean(hud.bonusObjective?.achieved),
+    destructionPct,
+    accuracyPct,
+  );
   const nextStarTarget =
     hud.starsEarned < 3 ? thresholds[Math.min(2, hud.starsEarned)] : null;
   const pointsToNextStar =
@@ -720,8 +726,12 @@ export function GameHud({
                 <span
                   className={`font-display inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-bold tracking-wide ${RANK_STYLES[rank].badge} ${isReduced ? '' : 'animate-star-pop'}`}
                   aria-label={`Rank ${rank}`}
+                  title="Mastery Rank — based on stars, bonus objective, destruction, and accuracy"
                 >
                   {RANK_STYLES[rank].label}
+                </span>
+                <span className="text-[11px] font-medium text-slate-400">
+                  Mastery · Stars from score
                 </span>
                 {hud.challengeMode && (
                   <span className="inline-flex items-center gap-1 rounded-md border border-rose-400/45 bg-rose-950/90 px-2 py-0.5 text-xs font-bold text-rose-200">
@@ -897,6 +907,52 @@ export function GameHud({
                       <span className="text-sky-300/90">Best Acc: {hud.bestAccuracyPct}%</span>
                     )}
                   </div>
+                )}
+              </div>
+            )}
+
+            {/* Why this rank breakdown (Victory) */}
+            {hud.phase === 'victory' && (
+              <div
+                aria-label="Rank breakdown"
+                className="mb-4 rounded-2xl border border-white/10 bg-slate-900/75 px-3.5 py-2.5 text-left"
+              >
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="font-bold text-amber-300">Why {rank} Rank</span>
+                  <span className="truncate font-medium text-slate-200">
+                    {rankBreakdown.summary}
+                  </span>
+                </div>
+                <div className="mt-2 grid grid-cols-2 gap-1.5 text-[11px] tabular-nums">
+                  {rankBreakdown.criteria.map((c) => (
+                    <div
+                      key={c.id}
+                      className={`flex items-center justify-between gap-1.5 rounded-lg border px-2 py-1 ${
+                        c.met
+                          ? 'border-emerald-400/35 bg-emerald-950/50 text-emerald-200'
+                          : 'border-white/10 bg-slate-950/60 text-slate-300'
+                      }`}
+                    >
+                      <span className="truncate font-medium">
+                        <span aria-hidden="true" className="mr-1">
+                          {c.met ? '✓' : '·'}
+                        </span>
+                        {c.label}
+                      </span>
+                      <span
+                        className={`shrink-0 font-semibold ${
+                          c.met ? 'text-emerald-300' : 'text-slate-400'
+                        }`}
+                      >
+                        {c.detail}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+                {rankBreakdown.nextHint && (
+                  <p className="mt-2 text-[11px] leading-snug text-sky-200/90">
+                    Next: {rankBreakdown.nextHint}
+                  </p>
                 )}
               </div>
             )}

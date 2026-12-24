@@ -67,6 +67,8 @@ export interface SceneRenderInput {
   };
   showPullGuide?: boolean;
   reducedMotion?: boolean;
+  impactFlash?: number;
+  impactFlashColor?: string;
 }
 
 /**
@@ -872,6 +874,19 @@ export class Renderer2D {
       }
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, input.viewW, input.viewH);
+    }
+
+    // Brief tactile impact flash on explosions & heavy slams (disabled on low quality / reduced motion)
+    if (
+      (input.impactFlash ?? 0) > 0.01 &&
+      !input.reducedMotion &&
+      input.graphicsQuality !== 'low'
+    ) {
+      ctx.save();
+      ctx.globalAlpha = Math.min(0.45, input.impactFlash ?? 0);
+      ctx.fillStyle = input.impactFlashColor ?? '#fef9c3';
+      ctx.fillRect(0, 0, input.viewW, input.viewH);
+      ctx.restore();
     }
 
     return predictedTarget;

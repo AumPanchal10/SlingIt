@@ -4,6 +4,7 @@ import {
   computeLevelRank,
   dedupeBirdSquad,
   getChallengeVariant,
+  getRankBreakdown,
   isLevelUnlocked,
   loadProgress,
   saveLevelProgress,
@@ -225,6 +226,12 @@ describe('level progress & unlock rules', () => {
     expect(computeLevelRank(1, true, 40)).toBe('B');
     expect(computeLevelRank(1, false, 40)).toBe('C');
     expect(computeLevelRank(0, false, 20)).toBe('C');
+    // Higher destruction and accuracy improve ranking where intended
+    expect(computeLevelRank(1, false, 65, 40)).toBe('B');
+    expect(computeLevelRank(1, false, 30, 80)).toBe('B');
+    expect(computeLevelRank(2, false, 78, 40)).toBe('A');
+    expect(computeLevelRank(2, false, 40, 85)).toBe('A');
+    expect(computeLevelRank(3, false, 40, 92)).toBe('S');
 
     // Challenge levels enforce ability limits
     expect(LEVELS.some((l) => l.isChallenge && l.abilityLimit === 1)).toBe(true);
@@ -366,5 +373,39 @@ describe('level progress & unlock rules', () => {
       bestAccuracyPct: 100,
       challengeComplete: true,
     });
+  });
+
+  it('explains why each mastery rank was awarded and how to reach the next tier', () => {
+    const sRank = getRankBreakdown(3, true, 88, 92);
+    expect(sRank.rank).toBe('S');
+    expect(sRank.summary).toContain('3 stars');
+    expect(sRank.summary).toContain('bonus goal');
+    expect(sRank.summary).toContain('88% destruction');
+    expect(sRank.summary).toContain('92% accuracy');
+    expect(sRank.nextHint).toBeNull();
+    expect(sRank.criteria.every((c) => c.met)).toBe(true);
+
+    const aRank = getRankBreakdown(3, false, 70, 80);
+    expect(aRank.rank).toBe('A');
+    expect(aRank.summary).toBe('3 stars earned');
+    expect(aRank.nextHint).toContain('S Rank');
+    expect(aRank.criteria.find((c) => c.id === 'stars')?.met).toBe(true);
+    expect(aRank.criteria.find((c) => c.id === 'bonus')?.met).toBe(false);
+    expect(aRank.criteria.find((c) => c.id === 'destruction')?.detail).toBe('70% / 85%');
+    expect(aRank.criteria.find((c) => c.id === 'accuracy')?.detail).toBe('80% / 90%');
+
+    const bRank = getRankBreakdown(1, false, 64, 50);
+    expect(bRank.rank).toBe('B');
+    expect(bRank.summary).toContain('64% destruction');
+    expect(bRank.nextHint).toContain('A Rank');
+
+    const cRank = getRankBreakdown(1, false, 30, 40);
+    expect(cRank.rank).toBe('C');
+    expect(cRank.summary).toBe('1 star clear');
+    expect(cRank.nextHint).toContain('B Rank');
+
+    const zeroStar = getRankBreakdown(0, false, 10, 20);
+    expect(zeroStar.rank).toBe('C');
+    expect(zeroStar.summary).toBe('Cleared below 1 star');
   });
 });

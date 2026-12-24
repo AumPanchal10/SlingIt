@@ -523,5 +523,231 @@ describe('CollisionSystem', () => {
 
     Matter.Engine.clear(engine);
   });
+
+  it('deduplicates repeated body pairs within the same physics tick keeping the strongest impact', () => {
+    const engine = Matter.Engine.create();
+    const ctx = makeContext(engine.world);
+    const collisions = new CollisionSystem();
+
+    const blkBody = Matter.Bodies.rectangle(200, 200, 40, 40);
+    const groundBody = Matter.Bodies.rectangle(200, 240, 200, 20, { isStatic: true });
+    Matter.Composite.add(engine.world, [blkBody, groundBody]);
+
+    const block: BlockEntity = {
+      id: 1,
+      material: 'wood',
+      body: blkBody,
+      w: 40,
+      h: 40,
+      hp: 80,
+      maxHp: 80,
+      damageStage: 0,
+      flashTimer: 0,
+      destroyed: false,
+    };
+    ctx.blocks.push(block);
+    ctx.bodyToBlock.set(blkBody.id, block);
+
+    // Enqueue the same pair twice in reverse order — should only process once
+    Matter.Body.setVelocity(blkBody, { x: 0, y: 4 });
+    collisions.enqueuePairs([{ bodyA: blkBody, bodyB: groundBody } as Matter.Pair]);
+    Matter.Body.setVelocity(blkBody, { x: 0, y: 9 });
+    collisions.enqueuePairs([{ bodyA: groundBody, bodyB: blkBody } as Matter.Pair]);
+
+    collisions.flush(ctx);
+    const prof = collisions.getProfileSnapshot();
+    expect(prof.lastBatchCount).toBe(1);
+    expect(prof.lastDedupedCount).toBe(1);
+    // Damage should reflect the higher 9-speed head-on impact (9 * 1.7 = 15.3)
+    expect(block.hp).toBeLessThan(66);
+
+    Matter.Engine.clear(engine);
+  });
+
+  it('gates minor stone bumps below breakThreshold and reduces glancing scrape damage', () => {
+    const engine = Matter.Engine.create();
+    const ctx = makeContext(engine.world);
+    const collisions = new CollisionSystem();
+
+    const makeBlock = (id: number, material: BlockEntity['material'], x: number, hp: number) => {
+      const body = Matter.Bodies.rectangle(x, 200, 40, 40);
+      Matter.Composite.add(engine.world, body);
+      const blk: BlockEntity = {
+        id,
+        material,
+        body,
+        w: 40,
+        h: 40,
+        hp,
+        maxHp: hp,
+        damageStage: 0,
+        flashTimer: 0,
+        destroyed: false,
+      };
+      ctx.blocks.push(blk);
+      ctx.bodyToBlock.set(body.id, blk);
+      return blk;
+    };
+
+    const stone = makeBlock(1, 'stone', 100, 46);
+    const wall = Matter.Bodies.rectangle(140, 200, 20, 100, { isStatic: true });
+    collisions.processCollision(stone.body, wall, 2.0, ctx, 1, 0);
+    expect(stone.hp).toBe(46);
+
+    const woodHeadOn = makeBlock(2, 'wood', 300, 40);
+    const woodGlancing = makeBlock(3, 'wood', 500, 40);
+    const strikerA = Matter.Bodies.circle(260, 200, 20);
+    const strikerB = Matter.Bodies.circle(460, 200, 20);
+    Matter.Body.setVelocity(strikerA, { x: 6, y: 0 });
+    Matter.Body.setVelocity(strikerB, { x: 6, y: 0 });
+
+    // Head-on normal (1, 0) vs glancing normal (0, 1)
+    collisions.processCollision(strikerA, woodHeadOn.body, 6, ctx, 1, 0);
+    collisions.processCollision(strikerB, woodGlancing.body, 6, ctx, 0, 1);
+
+    expect(woodHeadOn.hp).toBeLessThan(woodGlancing.hp);
+
+    Matter.Engine.clear(engine);
+  });
+
+  it('emits extra progressive debris when crossing damage stages and triggers onImpactFlash on blasts', () => {
+    const engine = Matter.Engine.create();
+    const ctx = makeContext(engine.world);
+    ctx.onImpactFlash = vi.fn();
+    const collisions = new CollisionSystem();
+
+    const blkBody = Matter.Bodies.rectangle(300, 300, 40, 40);
+    Matter.Composite.add(engine.world, blkBody);
+    const wood: BlockEntity = {
+      id: 1,
+      material: 'wood',
+      body: blkBody,
+      w: 40,
+      h: 40,
+      hp: 30,
+      maxHp: 30,
+      damageStage: 0,
+      flashTimer: 0,
+      destroyed: false,
+    };
+    ctx.blocks.push(wood);
+    ctx.bodyToBlock.set(blkBody.id, wood);
+
+    collisions.damageBlock(wood, 12, ctx, 300, 300, 1, 0);
+    expect(wood.damageStage).toBe(1);
+    expect(ctx.spawnBurst).toHaveBeenCalledWith(
+      300,
+      300,
+      '#dfa05c',
+      6,
+      'splinter',
+      4.4,
+      expect.objectContaining({ vx: 1.4 }),
+    );
+
+    collisions.triggerExplosion(400, 400, 185, 0.26, true, ctx, false);
+    expect(ctx.onImpactFlash).toHaveBeenCalledWith(0.36, '#fef9c3');
+
+    Matter.Engine.clear(engine);
+  });
+
+  it('terminates large explosive chains cleanly, clamps blast velocities, and respects target cap', () => {
+    const engine = Matter.Engine.create();
+    const ctx = makeContext(engine.world);
+    ctx.onBlast = vi.fn();
+    const collisions = new CollisionSystem();
+
+    // Create 14 tightly packed TNT crates (exceeds MAX_CHAIN_DETONATIONS = 8)
+    for (let i = 0; i < 14; i++) {
+      const body = Matter.Bodies.rectangle(500 + i * 10, 400, 36, 36);
+      Matter.Composite.add(engine.world, body);
+      const tnt: BlockEntity = {
+        id: i + 1,
+        material: 'tnt',
+        body,
+        w: 36,
+        h: 36,
+        hp: 7,
+        maxHp: 7,
+        damageStage: 0,
+        flashTimer: 0,
+        destroyed: false,
+      };
+      ctx.blocks.push(tnt);
+      ctx.bodyToBlock.set(body.id, tnt);
+    }
+
+    // Also place 32 surrounding wood blocks (exceeds MAX_TARGETS_PER_BLAST = 28)
+    for (let i = 0; i < 32; i++) {
+      const angle = (i * Math.PI * 2) / 32;
+      const body = Matter.Bodies.rectangle(560 + Math.cos(angle) * 90, 400 + Math.sin(angle) * 90, 20, 20);
+      Matter.Composite.add(engine.world, body);
+      const blk: BlockEntity = {
+        id: 100 + i,
+        material: 'wood',
+        body,
+        w: 20,
+        h: 20,
+        hp: 500,
+        maxHp: 500,
+        damageStage: 0,
+        flashTimer: 0,
+        destroyed: false,
+      };
+      ctx.blocks.push(blk);
+      ctx.bodyToBlock.set(body.id, blk);
+    }
+
+    expect(() => collisions.destroyBlock(ctx.blocks[0], true, ctx)).not.toThrow();
+    expect((ctx.onBlast as ReturnType<typeof vi.fn>).mock.calls.length).toBeLessThanOrEqual(8);
+
+    // Every remaining dynamic body velocity must stay bounded (no tunneling explosion spikes)
+    for (const blk of ctx.blocks) {
+      if (!blk.destroyed) {
+        expect(Math.hypot(blk.body.velocity.x, blk.body.velocity.y)).toBeLessThanOrEqual(22.1);
+      }
+    }
+
+    Matter.Engine.clear(engine);
+  });
+
+  it('flushes 60 simultaneous collisions quickly without leaking queue entries', () => {
+    const engine = Matter.Engine.create();
+    const ctx = makeContext(engine.world);
+    const collisions = new CollisionSystem();
+
+    const pairs: Matter.Pair[] = [];
+    for (let i = 0; i < 60; i++) {
+      const a = Matter.Bodies.rectangle(100 + i * 15, 300, 30, 30);
+      const b = Matter.Bodies.rectangle(100 + i * 15, 340, 30, 30);
+      Matter.Body.setVelocity(a, { x: 0, y: 5 + (i % 6) });
+      Matter.Composite.add(engine.world, [a, b]);
+      const blk: BlockEntity = {
+        id: i + 1,
+        material: i % 3 === 0 ? 'stone' : i % 3 === 1 ? 'wood' : 'glass',
+        body: a,
+        w: 30,
+        h: 30,
+        hp: 40,
+        maxHp: 40,
+        damageStage: 0,
+        flashTimer: 0,
+        destroyed: false,
+      };
+      ctx.blocks.push(blk);
+      ctx.bodyToBlock.set(a.id, blk);
+      pairs.push({ bodyA: a, bodyB: b } as Matter.Pair);
+    }
+
+    collisions.enqueuePairs(pairs);
+    collisions.flush(ctx);
+
+    const prof = collisions.getProfileSnapshot();
+    expect(prof.lastBatchCount).toBe(60);
+    expect(prof.lastDedupedCount).toBe(0);
+    expect(prof.lastFlushMs).toBeLessThan(200);
+
+    Matter.Engine.clear(engine);
+  });
 });
 

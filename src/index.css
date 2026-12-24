@@ -338,6 +338,149 @@
   animation: statRise 0.38s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
+/* Ability preview & tutorial hand demonstration animations */
+@keyframes previewFlyAcross {
+  0%, 100% { transform: translate(0, 0) scale(1); }
+  45% { transform: translate(26px, -6px) scale(1.02); }
+  75% { transform: translate(40px, 2px) scale(1); }
+}
+
+.animate-preview-fly {
+  animation: previewFlyAcross 2.1s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+@keyframes previewWave {
+  0%, 28% { opacity: 0; transform: scale(0.35); }
+  48% { opacity: 0.9; transform: scale(1); }
+  88%, 100% { opacity: 0; transform: scale(1.9); }
+}
+
+.animate-preview-wave {
+  animation: previewWave 2.1s ease-out infinite;
+}
+
+@keyframes previewSplitTop {
+  0%, 35% { opacity: 0; transform: translate(0, 0) scale(0.6); }
+  50% { opacity: 1; transform: translate(16px, -18px) scale(0.82); }
+  90%, 100% { opacity: 0; transform: translate(34px, -28px) scale(0.75); }
+}
+
+@keyframes previewSplitBot {
+  0%, 35% { opacity: 0; transform: translate(0, 0) scale(0.6); }
+  50% { opacity: 1; transform: translate(16px, 18px) scale(0.82); }
+  90%, 100% { opacity: 0; transform: translate(34px, 28px) scale(0.75); }
+}
+
+.animate-preview-split-top {
+  animation: previewSplitTop 2.1s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.animate-preview-split-bot {
+  animation: previewSplitBot 2.1s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+@keyframes previewEggDrop {
+  0%, 34% { opacity: 0; transform: translateY(-2px) scale(0.6); }
+  45% { opacity: 1; transform: translateY(4px) scale(1); }
+  82% { opacity: 1; transform: translateY(34px) scale(1); }
+  100% { opacity: 0; transform: translateY(36px) scale(1.4); }
+}
+
+.animate-preview-egg {
+  animation: previewEggDrop 2.1s cubic-bezier(0.32, 0, 0.67, 0) infinite;
+}
+
+@keyframes previewDash {
+  0%, 28% { transform: translateX(-18px); opacity: 0.9; }
+  48% { transform: translateX(30px) scaleX(1.16); opacity: 1; }
+  85%, 100% { transform: translateX(38px); opacity: 0.25; }
+}
+
+.animate-preview-dash {
+  animation: previewDash 1.9s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+@keyframes previewSlam {
+  0%, 25% { transform: translate(0, -14px); }
+  55% { transform: translate(0, 22px) scale(1.16, 0.84); }
+  80%, 100% { transform: translate(0, 20px) scale(1, 1); }
+}
+
+.animate-preview-slam {
+  animation: previewSlam 2.1s cubic-bezier(0.32, 0, 0.67, 0) infinite;
+}
+
+@keyframes previewBoomerang {
+  0% { transform: translate(-22px, 0) rotate(0deg); }
+  48% { transform: translate(28px, -8px) rotate(220deg); }
+  100% { transform: translate(-22px, 8px) rotate(540deg); }
+}
+
+.animate-preview-boomerang {
+  animation: previewBoomerang 2.2s ease-in-out infinite;
+}
+
+@keyframes previewLoopDive {
+  0% { transform: translate(-18px, -6px) rotate(0deg); }
+  35% { transform: translate(8px, -22px) rotate(-140deg); }
+  62% { transform: translate(16px, -6px) rotate(-280deg); }
+  85%, 100% { transform: translate(16px, 24px) rotate(-360deg); }
+}
+
+.animate-preview-loop {
+  animation: previewLoopDive 2.2s ease-in-out infinite;
+}
+
+@keyframes previewInflate {
+  0%, 25% { transform: scale(0.76); }
+  50%, 75% { transform: scale(1.42); }
+  100% { transform: scale(0.76); }
+}
+
+.animate-preview-inflate {
+  animation: previewInflate 2.0s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+@keyframes previewBubbleFloat {
+  0%, 18% { opacity: 0; transform: translateY(14px) scale(0.5); }
+  48% { opacity: 0.9; transform: translateY(-6px) scale(1); }
+  88%, 100% { opacity: 0; transform: translateY(-24px) scale(1.1); }
+}
+
+.animate-preview-bubble {
+  animation: previewBubbleFloat 2.1s ease-out infinite;
+}
+
+@keyframes tutorialPull {
+  0%, 15% { transform: translate(14px, -6px); opacity: 1; }
+  65%, 82% { transform: translate(-18px, 10px); opacity: 1; }
+  100% { transform: translate(-18px, 10px); opacity: 0.2; }
+}
+
+.animate-tutorial-pull {
+  animation: tutorialPull 1.8s ease-in-out infinite;
+}
+
+@keyframes tutorialRelease {
+  0%, 25% { transform: translate(-14px, 8px); opacity: 1; }
+  65% { transform: translate(18px, -12px); opacity: 1; }
+  100% { transform: translate(22px, -14px); opacity: 0; }
+}
+
+.animate-tutorial-release {
+  animation: tutorialRelease 1.7s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+@keyframes tutorialTapRing {
+  0%, 20% { opacity: 0; transform: scale(0.4); }
+  45% { opacity: 0.95; transform: scale(1); }
+  88%, 100% { opacity: 0; transform: scale(1.75); }
+}
+
+.animate-tutorial-tap {
+  animation: tutorialTapRing 1.5s ease-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-flock-bob,
   .animate-spotlight-glow,
@@ -361,6 +504,20 @@
   .animate-showcase-bubbles,
   .animate-showcase-stella,
   .animate-showcase-silver,
+  .animate-preview-fly,
+  .animate-preview-wave,
+  .animate-preview-split-top,
+  .animate-preview-split-bot,
+  .animate-preview-egg,
+  .animate-preview-dash,
+  .animate-preview-slam,
+  .animate-preview-boomerang,
+  .animate-preview-loop,
+  .animate-preview-inflate,
+  .animate-preview-bubble,
+  .animate-tutorial-pull,
+  .animate-tutorial-release,
+  .animate-tutorial-tap,
   .animate-pulse,
   .animate-spin {
     animation: none !important;
@@ -389,6 +546,20 @@
 [data-reduced-motion="true"] .animate-showcase-bubbles,
 [data-reduced-motion="true"] .animate-showcase-stella,
 [data-reduced-motion="true"] .animate-showcase-silver,
+[data-reduced-motion="true"] .animate-preview-fly,
+[data-reduced-motion="true"] .animate-preview-wave,
+[data-reduced-motion="true"] .animate-preview-split-top,
+[data-reduced-motion="true"] .animate-preview-split-bot,
+[data-reduced-motion="true"] .animate-preview-egg,
+[data-reduced-motion="true"] .animate-preview-dash,
+[data-reduced-motion="true"] .animate-preview-slam,
+[data-reduced-motion="true"] .animate-preview-boomerang,
+[data-reduced-motion="true"] .animate-preview-loop,
+[data-reduced-motion="true"] .animate-preview-inflate,
+[data-reduced-motion="true"] .animate-preview-bubble,
+[data-reduced-motion="true"] .animate-tutorial-pull,
+[data-reduced-motion="true"] .animate-tutorial-release,
+[data-reduced-motion="true"] .animate-tutorial-tap,
 [data-reduced-motion="true"] .animate-pulse,
 [data-reduced-motion="true"] .animate-spin {
   animation: none !important;

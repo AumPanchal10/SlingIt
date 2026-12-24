@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { GameHudSnapshot } from '../game/types';
 import { GameHud } from './GameHud';
@@ -319,5 +319,78 @@ describe('GameHud accessibility & responsive layout', () => {
     expect(screen.getByText('50%')).toBeInTheDocument();
     expect(screen.getByText('3/3')).toBeInTheDocument();
     expect(screen.getByText('0/1 · Incomplete')).toBeInTheDocument();
+  });
+
+  it('explains why a player earned their rank and what unlocks the next rank', () => {
+    const { rerender } = render(
+      <GameHud
+        hud={{
+          ...BASE_HUD,
+          phase: 'victory',
+          levelId: 1,
+          score: 13000,
+          starsEarned: 2,
+          rank: 'B',
+          blocksTotal: 10,
+          blocksDestroyed: 6,
+          accuracyPct: 70,
+          bonusObjective: {
+            label: 'Finish with 1+ bird left',
+            achieved: false,
+            reward: 2500,
+          },
+        }}
+        isFullscreen={false}
+        onRestart={vi.fn()}
+        onOpenLevels={vi.fn()}
+        onNextLevel={vi.fn()}
+        onTriggerAbility={vi.fn()}
+        onToggleMute={vi.fn()}
+        onToggleFullscreen={vi.fn()}
+        reducedMotion
+      />,
+    );
+
+    const breakdown = screen.getByLabelText('Rank breakdown');
+    expect(within(breakdown).getByText('Why B Rank')).toBeInTheDocument();
+    expect(within(breakdown).getByText('2 stars earned')).toBeInTheDocument();
+    expect(within(breakdown).getByText('3★ Score')).toBeInTheDocument();
+    expect(within(breakdown).getByText('Bonus Goal')).toBeInTheDocument();
+    expect(within(breakdown).getByText('Destruction')).toBeInTheDocument();
+    expect(within(breakdown).getByText('Accuracy')).toBeInTheDocument();
+    expect(within(breakdown).getByText(/Next: A Rank:/i)).toBeInTheDocument();
+
+    rerender(
+      <GameHud
+        hud={{
+          ...BASE_HUD,
+          phase: 'victory',
+          levelId: 1,
+          score: 21000,
+          starsEarned: 3,
+          rank: 'S',
+          blocksTotal: 10,
+          blocksDestroyed: 9,
+          accuracyPct: 95,
+          bonusObjective: {
+            label: 'Finish with 1+ bird left',
+            achieved: true,
+            reward: 2500,
+          },
+        }}
+        isFullscreen={false}
+        onRestart={vi.fn()}
+        onOpenLevels={vi.fn()}
+        onNextLevel={vi.fn()}
+        onTriggerAbility={vi.fn()}
+        onToggleMute={vi.fn()}
+        onToggleFullscreen={vi.fn()}
+        reducedMotion
+      />,
+    );
+
+    const sBreakdown = screen.getByLabelText('Rank breakdown');
+    expect(within(sBreakdown).getByText('Why S Rank')).toBeInTheDocument();
+    expect(within(sBreakdown).queryByText(/Next:/i)).not.toBeInTheDocument();
   });
 });

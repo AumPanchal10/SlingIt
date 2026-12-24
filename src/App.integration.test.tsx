@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
 import { FeatherFling2DEngine } from './game/engine2d';
 import { isLevelUnlocked, loadProgress } from './game/levels';
+import { hasCompletedTutorial } from './game/onboarding';
 import type { BirdType } from './game/types';
 import { createMockCanvas2DContext } from './test/canvasMock';
 
@@ -382,5 +383,211 @@ describe('App multi-component integration journeys', () => {
     await user.click(exitBtn);
     expect(exitFullscreen).toHaveBeenCalledTimes(1);
     expect(await screen.findByRole('button', { name: /enter fullscreen/i })).toBeInTheDocument();
+  });
+
+  it('only completes the tutorial when a bird ability is actually used, not on settling or victory', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(screen.getByRole('button', { name: /start game/i }));
+    const internal = capturedEngine as unknown as {
+      state: { phase: string };
+      input: {
+        isAiming: boolean;
+        powerPct: number;
+        pouchX: number;
+        pouchY: number;
+        launchVx: number;
+        launchVy: number;
+      };
+      activeBird: { abilityUsed: boolean } | null;
+      currentShotAbilityUsed: boolean;
+      abilityFeedbackTimer: number;
+      launchBird: () => void;
+      pushHud: (force?: boolean) => void;
+    };
+
+    // Step 1 -> 2 (aim with pull >= 15%)
+    act(() => {
+      internal.state.phase = 'aiming';
+      internal.input.isAiming = true;
+      internal.input.powerPct = 40;
+      internal.pushHud(true);
+    });
+    expect(await screen.findByText(/step 2\/3/i)).toBeInTheDocument();
+
+    // Step 2 -> 3 (launch bird)
+    act(() => {
+      internal.input.pouchX = 180;
+      internal.input.pouchY = 510;
+      internal.input.launchVx = 12;
+      internal.input.launchVy = -6;
+      internal.launchBird();
+    });
+    expect(await screen.findByText(/step 3\/3/i)).toBeInTheDocument();
+
+    // Settling without activating ability must NOT complete the tutorial and should offer Continue
+    act(() => {
+      internal.state.phase = 'settling';
+      internal.pushHud(true);
+    });
+    expect(hasCompletedTutorial()).toBe(false);
+    expect(await screen.findByRole('button', { name: /continue/i })).toBeInTheDocument();
+
+    // Victory without activating ability must NOT complete the tutorial
+    act(() => {
+      forceVictory(12000);
+    });
+    expect(hasCompletedTutorial()).toBe(false);
+
+    // Completing an ability (active -> used after feedback timer expires) marks tutorial done
+    act(() => {
+      internal.state.phase = 'launched';
+      if (internal.activeBird) internal.activeBird.abilityUsed = true;
+      internal.currentShotAbilityUsed = true;
+      internal.abilityFeedbackTimer = 0;
+      internal.pushHud(true);
+    });
+    expect(hasCompletedTutorial()).toBe(true);
+  });
+
+  it('shows tutorial for first-time players, persists skip/completion across reload, and supports replay', async () => {
+    const user = userEvent.setup();
+    const { unmount } = render(<App />);
+
+    // First-time player sees Step 1/3 on Level 1 after intro
+    await user.click(screen.getByRole('button', { name: /start game/i }));
+    act(() => {
+      forceAiming();
+    });
+    expect(await screen.findByText(/step 1\/3/i)).toBeInTheDocument();
+
+    // Skipping persists completion and hides the coach
+    await user.click(screen.getByRole('button', { name: /skip tutorial/i }));
+    expect(hasCompletedTutorial()).toBe(true);
+    expect(screen.queryByText(/step 1\/3/i)).not.toBeInTheDocument();
+
+    // Simulate reload: tutorial stays hidden
+    unmount();
+    render(<App />);
+    await user.click(screen.getByRole('button', { name: /start game/i }));
+    act(() => {
+      forceAiming();
+    });
+    expect(screen.queryByText(/step 1\/3/i)).not.toBeInTheDocument();
+
+    // Replay First-Time Tutorial from Settings resets completion and shows Step 1/3 again
+    await user.click(screen.getByRole('button', { name: /open settings/i }));
+    await user.click(screen.getByRole('button', { name: /replay first-time tutorial/i }));
+    expect(hasCompletedTutorial()).toBe(false);
+    act(() => {
+      forceAiming();
+    });
+    expect(await screen.findByText(/step 1\/3/i)).toBeInTheDocument();
+  });
+
+  it('resumes tutorial after restart, avoids getting stuck across level switches, and works with camera denied', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(screen.getByRole('button', { name: /start game/i }));
+
+    // Simulate camera permission denied
+    act(() => {
+      trackerMock.emitStatus('denied', 'Camera permission denied.');
+    });
+    expect(await screen.findByText(/camera off|denied/i)).toBeInTheDocument();
+
+    const internal = capturedEngine as unknown as {
+      state: { phase: string };
+      input: {
+        isAiming: boolean;
+        powerPct: number;
+        pouchX: number;
+        pouchY: number;
+        launchVx: number;
+        launchVy: number;
+      };
+      activeBird: { abilityUsed: boolean } | null;
+      currentShotAbilityUsed: boolean;
+      abilityFeedbackTimer: number;
+      launchBird: () => void;
+      pushHud: (force?: boolean) => void;
+      worldToScreenX: (wx: number) => number;
+      worldToScreenY: (wy: number) => number;
+    };
+
+    // Level 1 aiming shows Step 1/3 even with camera denied
+    act(() => {
+      forceAiming();
+    });
+    expect(await screen.findByText(/step 1\/3/i)).toBeInTheDocument();
+
+    // Switch to Level 2: tutorial hides cleanly
+    await user.click(screen.getByRole('button', { name: /level select/i }));
+    act(() => {
+      capturedEngine?.startGame(2);
+      forceAiming();
+    });
+    expect(screen.queryByText(/step 1\/3/i)).not.toBeInTheDocument();
+
+    // Return to Level 1: tutorial resumes cleanly and isn't stuck
+    act(() => {
+      capturedEngine?.startGame(1);
+      forceAiming();
+    });
+    expect(await screen.findByText(/step 1\/3/i)).toBeInTheDocument();
+
+    // Restart Level 1: tutorial stays active at Step 1/3
+    await user.click(screen.getByRole('button', { name: /restart level/i }));
+    act(() => {
+      forceAiming();
+    });
+    expect(await screen.findByText(/step 1\/3/i)).toBeInTheDocument();
+
+    // Mouse drag aims & advances tutorial (Step 1 -> Step 2) with camera denied
+    const canvas = document.querySelector('canvas');
+    expect(canvas).not.toBeNull();
+    const sling = {
+      x: internal.worldToScreenX(250),
+      y: internal.worldToScreenY(486),
+    };
+    act(() => {
+      canvas!.dispatchEvent(
+        new MouseEvent('pointerdown', { clientX: sling.x, clientY: sling.y, bubbles: true }),
+      );
+      window.dispatchEvent(
+        new MouseEvent('pointermove', {
+          clientX: sling.x - 90,
+          clientY: sling.y + 30,
+          bubbles: true,
+        }),
+      );
+      flushFrame(60);
+    });
+    expect(await screen.findByText(/step 2\/3/i)).toBeInTheDocument();
+
+    // Release launches bird (Step 2 -> Step 3)
+    act(() => {
+      window.dispatchEvent(
+        new MouseEvent('pointerup', {
+          clientX: sling.x - 90,
+          clientY: sling.y + 30,
+          bubbles: true,
+        }),
+      );
+    });
+    expect(await screen.findByText(/step 3\/3/i)).toBeInTheDocument();
+
+    // Activating ability completes the tutorial even with camera denied
+    act(() => {
+      internal.state.phase = 'launched';
+      if (internal.activeBird) internal.activeBird.abilityUsed = true;
+      internal.currentShotAbilityUsed = true;
+      internal.abilityFeedbackTimer = 0;
+      internal.pushHud(true);
+    });
+    expect(hasCompletedTutorial()).toBe(true);
+    expect(await screen.findByText(/you’re ready!/i)).toBeInTheDocument();
   });
 });

@@ -13,6 +13,7 @@ import { InputController } from './InputController';
 import { ParticleSystem, type ParticlePoolStats } from './ParticleSystem';
 import { PhysicsController } from './PhysicsController';
 import { dedupeBirdSquad, getChallengeVariant } from './levels';
+import { computeBlockMaxHp } from './materials';
 import { Renderer2D } from './SceneRenderer2D';
 import {
   GRAPHICS_CONFIG,
@@ -96,6 +97,8 @@ export class FeatherFling2DEngine {
   private dpr = 1;
   private shake = 0;
   private hitStopTimer = 0;
+  private impactFlash = 0;
+  private impactFlashColor = '#fef9c3';
 
   // Aiming feedback & shot diagnostics
   private predictedTarget: PredictedTarget = 'none';
@@ -260,7 +263,14 @@ export class FeatherFling2DEngine {
   }
 
   private addHitStop = (duration: number): void => {
+    if (this.settings.reducedMotion) return;
     this.hitStopTimer = Math.max(this.hitStopTimer, duration);
+  };
+
+  private addImpactFlash = (intensity: number, color: string): void => {
+    if (this.settings.reducedMotion || this.settings.graphicsQuality === 'low') return;
+    this.impactFlash = Math.max(this.impactFlash, Math.min(0.45, intensity));
+    this.impactFlashColor = color;
   };
 
   private onShotEvent = (kind: 'pig' | 'block' | 'tnt' | 'ground'): void => {
@@ -296,6 +306,8 @@ export class FeatherFling2DEngine {
   };
 
   private getCollisionContext(): CollisionContext {
+    const quality = this.settings.graphicsQuality;
+    const burstScale = quality === 'low' ? 0.55 : quality === 'medium' ? 0.8 : 1.0;
     return {
       world: this.physics.world,
       blocks: this.blocks,
@@ -310,12 +322,18 @@ export class FeatherFling2DEngine {
       triggerSlowMo: this.triggerSlowMo,
       deferChainReactions: true,
       onShotEvent: this.onShotEvent,
-      spawnBurst: (x, y, color, count, shape, speed, bias) =>
-        this.particles.spawnBurst(x, y, color, count, shape, speed, bias),
+      onImpactFlash: this.addImpactFlash,
+      spawnBurst: (x, y, color, count, shape, speed, bias) => {
+        const scaledCount = count > 0 ? Math.max(1, Math.round(count * burstScale)) : 0;
+        if (scaledCount <= 0) return;
+        this.particles.spawnBurst(x, y, color, scaledCount, shape, speed, bias);
+      },
       spawnRing: (x, y, radius, maxRadius, alpha, color, opts) =>
         this.particles.spawnRing(x, y, radius, maxRadius, alpha, color, opts),
-      spawnStreak: (x, y, angle, color, count, length) =>
-        this.particles.spawnStreak(x, y, angle, color, count, length),
+      spawnStreak: (x, y, angle, color, count, length) => {
+        if (quality === 'low') return;
+        this.particles.spawnStreak(x, y, angle, color, count, length);
+      },
       onBlast: this.handleBlast,
       onObstacleHit: this.handleObstacleHit,
       addPopupScore: this.addPopupScore,
@@ -418,6 +436,7 @@ export class FeatherFling2DEngine {
     this.particles.clear();
     this.shake = 0;
     this.hitStopTimer = 0;
+    this.impactFlash = 0;
     this.slingRecoil = 0;
     this.lastShotTrail = [];
     this.predictedTarget = 'none';
@@ -505,15 +524,7 @@ export class FeatherFling2DEngine {
     angle: number,
     shape: BlockShape = 'rect',
   ): void {
-    const hpMap: Record<BlockMaterial, number> = {
-      wood: 22,
-      glass: 9,
-      stone: 46,
-      tnt: 7,
-      barrel: 6,
-    };
-    const areaScale = Math.max(0.85, Math.sqrt((w * h) / 2200));
-    const maxHp = hpMap[material] * areaScale;
+    const maxHp = computeBlockMaxHp(material, w, h);
 
     const body = this.physics.createBlockBody(x, y, w, h, material, angle);
     const entity: BlockEntity = {
@@ -904,6 +915,12 @@ export class FeatherFling2DEngine {
       this.shake *= Math.exp(-9 * rawDt);
     } else {
       this.shake = 0;
+    }
+
+    if (this.impactFlash > 0.01) {
+      this.impactFlash = Math.max(0, this.impactFlash - rawDt * 3.2);
+    } else {
+      this.impactFlash = 0;
     }
   }
 
@@ -1375,6 +1392,8 @@ export class FeatherFling2DEngine {
         touchDrag: this.input.touchDrag,
         showPullGuide: this.showPullGuide,
         reducedMotion: this.settings.reducedMotion,
+        impactFlash: this.impactFlash,
+        impactFlashColor: this.impactFlashColor,
       },
       this.particles,
     );
@@ -1416,7 +1435,9 @@ export class FeatherFling2DEngine {
           ? 'ready'
           : this.abilityFeedbackTimer > 0
             ? 'active'
-            : 'used';
+            : this.currentShotAbilityUsed
+              ? 'used'
+              : 'none';
     const abilityFeedbackPct =
       this.abilityFeedbackTimer > 0 ? Math.round((this.abilityFeedbackTimer / 0.9) * 100) : 0;
     const comboCount = this.collisions.getComboCount();

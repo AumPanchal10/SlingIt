@@ -1,7 +1,8 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { BookOpen, Sparkles, Target, X } from 'lucide-react';
+import { ArrowLeftRight, BookOpen, Sparkles, Target, X } from 'lucide-react';
 import { BIRD_GUIDE_TIPS, type BirdGuideTip } from '../game/onboarding';
 import { BIRD_META, BIRD_TYPES, type BirdType } from '../game/types';
+import { AbilityPreview } from './AbilityPreview';
 import { BirdPortrait } from './CharacterPortraits';
 
 interface BirdGuideModalProps {
@@ -13,13 +14,16 @@ interface BirdGuideModalProps {
 type GuideFilter = 'all' | BirdGuideTip['category'];
 
 const GUIDE_FILTERS: Array<{ value: GuideFilter; label: string }> = [
-  { value: 'all', label: 'All (10)' },
+  { value: 'all', label: `All (${BIRD_TYPES.length})` },
   { value: 'wood', label: 'Wood' },
   { value: 'glass', label: 'Glass' },
   { value: 'stone', label: 'Stone' },
   { value: 'blast', label: 'Blast' },
   { value: 'precision', label: 'Precision' },
 ];
+
+const FOCUSABLE_SELECTOR =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 const SHOWCASE_ANIMATION: Record<BirdType, string> = {
   red: 'animate-showcase-red',
@@ -51,21 +55,78 @@ export function BirdGuideModal({
   onClose,
 }: BirdGuideModalProps) {
   const titleId = useId();
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const closeRef = useRef<HTMLButtonElement | null>(null);
+  const onCloseRef = useRef(onClose);
   const [filter, setFilter] = useState<GuideFilter>('all');
   const [selected, setSelected] = useState<BirdType>(initialBird ?? 'red');
+  const [comparing, setComparing] = useState(false);
+  const [compareBird, setCompareBird] = useState<BirdType>(
+    (initialBird ?? 'red') === 'bomb' ? 'chuck' : 'bomb',
+  );
+  const [prevInitialBird, setPrevInitialBird] = useState<BirdType | null>(initialBird);
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  if (prevInitialBird !== initialBird) {
+    setPrevInitialBird(initialBird);
+    if (initialBird) {
+      setSelected(initialBird);
+      if (compareBird === initialBird) {
+        setCompareBird(initialBird === 'bomb' ? 'chuck' : 'bomb');
+      }
+      if (filter !== 'all' && BIRD_GUIDE_TIPS[initialBird].category !== filter) {
+        setFilter('all');
+      }
+    }
+  }
 
   useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  useEffect(() => {
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     closeRef.current?.focus();
+
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
-        onClose();
+        onCloseRef.current();
+        return;
+      }
+
+      if (e.key !== 'Tab') return;
+      const container = dialogRef.current;
+      if (!container) return;
+      const focusables = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
+      if (focusables.length === 0) {
+        e.preventDefault();
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      const inside = active !== null && container.contains(active);
+
+      if (e.shiftKey) {
+        if (!inside || active === first) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else if (!inside || active === last) {
+        e.preventDefault();
+        first.focus();
       }
     };
+
     window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [onClose]);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      if (opener && opener.isConnected) {
+        opener.focus();
+      }
+    };
+  }, []);
 
   const filteredBirds = useMemo(
     () =>
@@ -86,6 +147,7 @@ export function BirdGuideModal({
       }}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
@@ -104,53 +166,156 @@ export function BirdGuideModal({
               </p>
             </div>
           </div>
-          <button
-            ref={closeRef}
-            type="button"
-            onClick={onClose}
-            aria-label="Close bird guide"
-            className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl border border-white/15 bg-slate-900 text-slate-200 hover:bg-slate-800 hover:text-white transition-colors cursor-pointer"
-          >
-            <X className="h-5 w-5" />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setComparing((prev) => {
+                  const next = !prev;
+                  if (next && compareBird === selected) {
+                    setCompareBird(selected === 'bomb' ? 'chuck' : 'bomb');
+                  }
+                  return next;
+                });
+              }}
+              aria-pressed={comparing}
+              className={`flex min-h-[44px] items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                comparing
+                  ? 'border-sky-300 bg-sky-500/90 text-slate-950'
+                  : 'border-white/15 bg-slate-900 text-sky-200 hover:bg-slate-800 hover:text-white'
+              }`}
+            >
+              <ArrowLeftRight className="h-4 w-4 shrink-0" />
+              <span className="hidden sm:inline">Compare</span>
+            </button>
+            <button
+              ref={closeRef}
+              type="button"
+              onClick={onClose}
+              aria-label="Close bird guide"
+              className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl border border-white/15 bg-slate-900 text-slate-200 hover:bg-slate-800 hover:text-white transition-colors cursor-pointer"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
         </div>
 
         {/* Body */}
         <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4 sm:px-6 sm:py-5">
-          {/* Spotlight Card */}
-          <div className="rounded-2xl border border-white/15 bg-slate-900/90 p-4 sm:p-5">
-            <div className="flex flex-col sm:flex-row items-center gap-4">
-              <div
-                className="flex h-24 w-24 sm:h-28 sm:w-28 shrink-0 items-center justify-center rounded-2xl border border-white/15 bg-slate-950/80 overflow-hidden"
-                style={{
-                  background: `radial-gradient(circle at 50% 45%, ${meta.color}48 0%, rgba(15,23,42,0.92) 74%)`,
-                }}
-              >
-                <div className={reducedMotion ? '' : SHOWCASE_ANIMATION[selected]}>
-                  <BirdPortrait type={selected} className="h-18 w-18 sm:h-20 sm:w-20" title={meta.name} />
+          {/* Spotlight Card or Side-by-Side Comparison */}
+          {comparing ? (
+            <div className="rounded-2xl border border-sky-400/35 bg-slate-900/90 p-4 sm:p-5">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-bold text-sky-300">
+                  <ArrowLeftRight className="h-4 w-4" />
+                  <span>Side-by-Side Comparison</span>
+                </div>
+                <label className="flex items-center gap-2 text-xs font-medium text-slate-300">
+                  <span>Compare with</span>
+                  <select
+                    aria-label="Compare second bird"
+                    value={compareBird}
+                    onChange={(e) => setCompareBird(e.target.value as BirdType)}
+                    className="rounded-lg border border-white/20 bg-slate-950 px-2.5 py-1.5 text-xs font-semibold text-white cursor-pointer"
+                  >
+                    {BIRD_TYPES.filter((t) => t !== selected).map((t) => (
+                      <option key={t} value={t}>
+                        {BIRD_META[t].name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                {[selected, compareBird].map((birdId, colIdx) => {
+                  const bMeta = BIRD_META[birdId];
+                  const bTip = BIRD_GUIDE_TIPS[birdId];
+                  const otherMeta = BIRD_META[colIdx === 0 ? compareBird : selected];
+                  return (
+                    <div
+                      key={`${colIdx}-${birdId}`}
+                      className="flex flex-col gap-3 rounded-xl border border-white/12 bg-slate-950/65 p-3.5"
+                    >
+                      <div className="flex items-center gap-3">
+                        <BirdPortrait type={birdId} className="h-11 w-11 shrink-0" title={bMeta.name} />
+                        <div className="min-w-0">
+                          <div className="text-[10px] font-semibold text-amber-300">
+                            {bMeta.role} · {bTip.categoryLabel}
+                          </div>
+                          <h3 className="font-display text-lg font-bold text-white leading-tight truncate">
+                            {bMeta.name}
+                          </h3>
+                        </div>
+                      </div>
+                      <AbilityPreview bird={birdId} reducedMotion={reducedMotion} compact />
+                      <div className="text-[11px] leading-snug text-slate-300">{bTip.whenToTap}</div>
+                      <div className="space-y-1.5 border-t border-white/10 pt-2.5">
+                        {STAT_ROWS.map((row) => {
+                          const val = bMeta.stats[row.key];
+                          const otherVal = otherMeta.stats[row.key];
+                          const leads = val > otherVal;
+                          return (
+                            <div key={row.key} className="flex flex-col gap-0.5">
+                              <div className="flex items-center justify-between text-[11px] font-semibold tabular-nums">
+                                <span className="text-slate-300">{row.label}</span>
+                                <span className={leads ? 'text-emerald-300' : 'text-white'}>
+                                  {val}/5{leads ? ' ▲' : ''}
+                                </span>
+                              </div>
+                              <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800">
+                                <div
+                                  className={`h-full rounded-full ${row.barClass}`}
+                                  style={{ width: `${(val / 5) * 100}%` }}
+                                />
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ) : (
+            <div className="rounded-2xl border border-white/15 bg-slate-900/90 p-4 sm:p-5">
+              <div className="flex flex-col sm:flex-row items-center gap-4">
+                <div
+                  className="flex h-24 w-24 sm:h-28 sm:w-28 shrink-0 items-center justify-center rounded-2xl border border-white/15 bg-slate-950/80 overflow-hidden"
+                  style={{
+                    background: `radial-gradient(circle at 50% 45%, ${meta.color}48 0%, rgba(15,23,42,0.92) 74%)`,
+                  }}
+                >
+                  <div className={reducedMotion ? '' : SHOWCASE_ANIMATION[selected]}>
+                    <BirdPortrait type={selected} className="h-18 w-18 sm:h-20 sm:w-20" title={meta.name} />
+                  </div>
+                </div>
+
+                <div className="min-w-0 flex-1 text-center sm:text-left">
+                  <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 text-xs font-semibold">
+                    <span className="text-amber-300">{meta.role}</span>
+                    <span aria-hidden="true" className="text-white/30">
+                      ·
+                    </span>
+                    <span className="text-sky-300">{tip.categoryLabel}</span>
+                  </div>
+                  <h3 className="mt-0.5 font-display text-2xl sm:text-3xl font-bold text-white leading-tight">
+                    {meta.name}
+                  </h3>
+                  <div className="mt-1.5 flex items-center justify-center sm:justify-start gap-1.5 text-sm font-bold text-sky-200">
+                    <Sparkles className="h-4 w-4 shrink-0 text-amber-300" />
+                    <span>{meta.abilityLabel}</span>
+                  </div>
+                  <p className="mt-1 text-xs sm:text-sm leading-relaxed text-slate-200">
+                    {meta.abilityDescription}
+                  </p>
                 </div>
               </div>
 
-              <div className="min-w-0 flex-1 text-center sm:text-left">
-                <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 text-xs font-semibold">
-                  <span className="text-amber-300">{meta.role}</span>
-                  <span aria-hidden="true" className="text-white/30">
-                    ·
-                  </span>
-                  <span className="text-sky-300">{tip.categoryLabel}</span>
-                </div>
-                <h3 className="mt-0.5 font-display text-2xl sm:text-3xl font-bold text-white leading-tight">
-                  {meta.name}
-                </h3>
-                <div className="mt-1.5 flex items-center justify-center sm:justify-start gap-1.5 text-sm font-bold text-sky-200">
-                  <Sparkles className="h-4 w-4 shrink-0 text-amber-300" />
-                  <span>{meta.abilityLabel}</span>
-                </div>
-                <p className="mt-1 text-xs sm:text-sm leading-relaxed text-slate-200">
-                  {meta.abilityDescription}
-                </p>
+              <div className="mt-3.5">
+                <AbilityPreview bird={selected} reducedMotion={reducedMotion} />
               </div>
-            </div>
 
             <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3 border-t border-white/10 pt-3.5">
               <div className="flex items-start gap-2 rounded-xl bg-slate-950/70 px-3 py-2.5 border border-white/10">
@@ -185,6 +350,7 @@ export function BirdGuideModal({
               Best against: <span className="font-semibold text-amber-200">{meta.bestAgainst}</span>
             </div>
           </div>
+          )}
 
           {/* Filter strip */}
           <div
@@ -192,22 +358,39 @@ export function BirdGuideModal({
             aria-label="Filter birds by specialty"
             className="flex items-center gap-1.5 overflow-x-auto pb-0.5"
           >
-            {GUIDE_FILTERS.map((opt) => {
+            {GUIDE_FILTERS.map((opt, idx) => {
               const active = filter === opt.value;
+              const selectFilter = (nextVal: GuideFilter) => {
+                setFilter(nextVal);
+                const nextList =
+                  nextVal === 'all'
+                    ? BIRD_TYPES
+                    : BIRD_TYPES.filter((t) => BIRD_GUIDE_TIPS[t].category === nextVal);
+                if (nextList.length > 0 && !nextList.includes(selected)) {
+                  setSelected(nextList[0]);
+                }
+              };
               return (
                 <button
                   key={opt.value}
+                  ref={(el) => {
+                    tabRefs.current[idx] = el;
+                  }}
                   type="button"
                   role="tab"
                   aria-selected={active}
-                  onClick={() => {
-                    setFilter(opt.value);
-                    const nextList =
-                      opt.value === 'all'
-                        ? BIRD_TYPES
-                        : BIRD_TYPES.filter((t) => BIRD_GUIDE_TIPS[t].category === opt.value);
-                    if (nextList.length > 0 && !nextList.includes(selected)) {
-                      setSelected(nextList[0]);
+                  onClick={() => selectFilter(opt.value)}
+                  onKeyDown={(e) => {
+                    let nextIdx: number | null = null;
+                    if (e.key === 'ArrowRight') nextIdx = (idx + 1) % GUIDE_FILTERS.length;
+                    else if (e.key === 'ArrowLeft')
+                      nextIdx = (idx - 1 + GUIDE_FILTERS.length) % GUIDE_FILTERS.length;
+                    else if (e.key === 'Home') nextIdx = 0;
+                    else if (e.key === 'End') nextIdx = GUIDE_FILTERS.length - 1;
+                    if (nextIdx !== null) {
+                      e.preventDefault();
+                      selectFilter(GUIDE_FILTERS[nextIdx].value);
+                      tabRefs.current[nextIdx]?.focus();
                     }
                   }}
                   className={`min-h-[38px] shrink-0 rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${

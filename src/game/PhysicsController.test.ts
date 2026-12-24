@@ -124,4 +124,29 @@ describe('PhysicsController', () => {
 
     physics.dispose();
   });
+
+  it('applies per-material density, friction, restitution, and air drag to block bodies', () => {
+    const physics = new PhysicsController();
+
+    const glass = physics.createBlockBody(400, 400, 40, 40, 'glass', 0);
+    const wood = physics.createBlockBody(500, 400, 40, 40, 'wood', 0);
+    const stone = physics.createBlockBody(600, 400, 40, 40, 'stone', 0);
+    const tnt = physics.createBlockBody(700, 400, 40, 40, 'tnt', 0);
+    const barrel = physics.createBlockBody(800, 400, 40, 40, 'barrel', 0);
+
+    expect(stone.density).toBeGreaterThan(wood.density);
+    expect(wood.density).toBeGreaterThan(glass.density);
+    expect(stone.mass).toBeGreaterThan(wood.mass);
+    expect(wood.mass).toBeGreaterThan(glass.mass);
+
+    expect(stone.friction).toBeGreaterThan(wood.friction);
+    expect(wood.friction).toBeGreaterThan(glass.friction);
+    expect(glass.restitution).toBeGreaterThan(wood.restitution);
+    expect(wood.restitution).toBeGreaterThan(stone.restitution);
+
+    expect(barrel.friction).toBeLessThan(tnt.friction);
+    expect(barrel.restitution).toBeGreaterThan(tnt.restitution);
+
+    physics.dispose();
+  });
 });

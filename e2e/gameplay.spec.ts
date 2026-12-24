@@ -314,5 +314,133 @@ test.describe('FeatherFling 2D browser gameplay', () => {
     );
     expect(landscapeOverflow).toBeLessThanOrEqual(1);
   });
+
+  test('opens bird guide, filters categories, selects a character, closes via Escape and button, and restores focus', async ({
+    page,
+  }) => {
+    await mockCameraDenied(page);
+    await page.goto('/');
+
+    const guideBtn = page.getByRole('button', { name: /open bird ability guide/i });
+    await guideBtn.click();
+
+    const dialog = page.getByRole('dialog', { name: /flock ability guide/i });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole('tab', { name: /^All \(\d+\)$/ })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+
+    // Filter by category and verify auto-selected bird updates
+    await dialog.getByRole('tab', { name: 'Glass' }).click();
+    await expect(dialog.getByRole('heading', { name: 'Frost Trio' })).toBeVisible();
+
+    // Return to All and select a specific bird
+    await dialog.getByRole('tab', { name: /^All \(\d+\)$/ }).click();
+    await dialog.getByRole('button', { name: /Cinder/i }).click();
+    await expect(dialog.getByRole('heading', { name: 'Cinder' })).toBeVisible();
+    await expect(dialog.getByText(/shockwave/i).first()).toBeVisible();
+
+    // Open side-by-side comparison mode and swap the second bird
+    await dialog.getByRole('button', { name: /compare/i }).click();
+    await expect(dialog.getByText('Side-by-Side Comparison')).toBeVisible();
+    await dialog.getByLabel('Compare second bird').selectOption('blues');
+    await expect(dialog.getByRole('img', { name: /frost trio ability preview/i })).toBeVisible();
+
+    // Escape closes the modal and restores focus to the opener button
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect(guideBtn).toBeFocused();
+
+    // Reopen and close via Got it button
+    await guideBtn.click();
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole('button', { name: /got it/i }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(guideBtn).toBeFocused();
+  });
+
+  test('completes first-time tutorial via real ability use, persists across reload, and supports replay and skip', async ({
+    page,
+  }) => {
+    await mockCameraDenied(page);
+    await page.goto('/');
+
+    await page.getByRole('button', { name: /start game/i }).click();
+    await expect(page.getByText(/Step 1\/3/i)).toBeVisible({ timeout: 6000 });
+
+    // Step 1 -> Step 2 (aim backward)
+    await waitForAimingAndDrag(page, 'Crimson', -90, 30);
+    await expect(page.getByText(/Step 2\/3/i)).toBeVisible();
+
+    // Step 2 -> Step 3 (release to launch)
+    await page.mouse.up();
+    await expect(page.getByText(/Step 3\/3/i)).toBeVisible();
+
+    // Wait for Crimson's mid-air ability button, trigger it, and wait for completion
+    const abilityBtn = page.getByRole('button', { name: /battle cry/i });
+    await expect(abilityBtn).toBeVisible();
+    await page.keyboard.press('Space');
+
+    await expect(page.getByText(/You’re ready!/i)).toBeVisible({ timeout: 6000 });
+    await expect
+      .poll(() => page.evaluate(() => window.localStorage.getItem('featherfling2d_tutorial_v1')))
+      .toBe('done');
+
+    // Reload: tutorial stays hidden
+    await page.reload();
+    await page.getByRole('button', { name: /start game/i }).click();
+    await expect(page.locator('span', { hasText: /^Crimson$/ })).toBeVisible({ timeout: 6000 });
+    await expect(page.getByText(/Step 1\/3/i)).toHaveCount(0);
+
+    // Replay from Settings resets completion and shows Step 1/3 again
+    await page.getByRole('button', { name: /open settings/i }).click();
+    await page.getByRole('button', { name: /replay first-time tutorial/i }).click();
+    await expect(page.getByText(/Step 1\/3/i)).toBeVisible({ timeout: 6000 });
+    await expect
+      .poll(() => page.evaluate(() => window.localStorage.getItem('featherfling2d_tutorial_v1')))
+      .toBeNull();
+
+    // Skip tutorial persists completion again
+    await page.getByRole('button', { name: /skip tutorial/i }).click();
+    await expect(page.getByText(/Step 1\/3/i)).toHaveCount(0);
+    await expect
+      .poll(() => page.evaluate(() => window.localStorage.getItem('featherfling2d_tutorial_v1')))
+      .toBe('done');
+  });
+
+  test('launches explosive level 2 with zero runtime errors, fires ability, and resets cleanly on restart', async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(err.message));
+
+    await mockCameraDenied(page);
+    await page.addInitScript((key) => {
+      window.localStorage.setItem(
+        key,
+        JSON.stringify({
+          '1': { stars: 2, bestScore: 14500, completed: true },
+        }),
+      );
+      window.localStorage.setItem('featherfling2d_tutorial_v1', 'done');
+    }, PROGRESS_STORAGE_KEY);
+
+    await page.goto('/');
+    await page.getByRole('button', { name: /continue · lv 2/i }).click();
+    await expect(page.getByText(/Lv 2/)).toBeVisible();
+    await expect(page.getByText(/Sky Island Perch/)).toBeVisible();
+
+    await waitForAimingAndDrag(page, 'Zip', -105, 32);
+    await page.mouse.up();
+    await page.waitForTimeout(350);
+    await page.keyboard.press('Space');
+    await page.waitForTimeout(1200);
+
+    await page.getByRole('button', { name: /restart level/i }).click();
+    await expect(page.getByText(/Score\s*0/)).toBeVisible();
+    await expect(page.getByText(/4\/4/)).toBeVisible();
+    expect(errors).toEqual([]);
+  });
 });
 

@@ -678,11 +678,111 @@ export function computeLevelRank(
   stars: number,
   bonusComplete = false,
   destructionPct = 0,
+  accuracyPct = 0,
 ): LevelRank {
-  if (stars >= 3 && (bonusComplete || destructionPct >= 85)) return 'S';
-  if (stars >= 3 || (stars >= 2 && bonusComplete)) return 'A';
-  if (stars >= 2 || (stars >= 1 && bonusComplete)) return 'B';
+  if (stars >= 3 && (bonusComplete || destructionPct >= 85 || accuracyPct >= 90)) return 'S';
+  if (
+    stars >= 3 ||
+    (stars >= 2 && (bonusComplete || destructionPct >= 75 || accuracyPct >= 80))
+  ) {
+    return 'A';
+  }
+  if (
+    stars >= 2 ||
+    (stars >= 1 && (bonusComplete || destructionPct >= 60 || accuracyPct >= 75))
+  ) {
+    return 'B';
+  }
   return 'C';
+}
+
+export interface RankCriterion {
+  id: 'stars' | 'bonus' | 'destruction' | 'accuracy';
+  label: string;
+  met: boolean;
+  detail: string;
+}
+
+export interface RankBreakdown {
+  rank: LevelRank;
+  summary: string;
+  nextHint: string | null;
+  criteria: RankCriterion[];
+}
+
+export function getRankBreakdown(
+  stars: number,
+  bonusComplete = false,
+  destructionPct = 0,
+  accuracyPct = 0,
+): RankBreakdown {
+  const rank = computeLevelRank(stars, bonusComplete, destructionPct, accuracyPct);
+  const criteria: RankCriterion[] = [
+    {
+      id: 'stars',
+      label: '3★ Score',
+      met: stars >= 3,
+      detail: `${stars}/3 stars`,
+    },
+    {
+      id: 'bonus',
+      label: 'Bonus Goal',
+      met: bonusComplete,
+      detail: bonusComplete ? 'Done' : 'Missed',
+    },
+    {
+      id: 'destruction',
+      label: 'Destruction',
+      met: destructionPct >= 85,
+      detail: `${destructionPct}% / 85%`,
+    },
+    {
+      id: 'accuracy',
+      label: 'Accuracy',
+      met: accuracyPct >= 90,
+      detail: `${accuracyPct}% / 90%`,
+    },
+  ];
+
+  let summary: string;
+  let nextHint: string | null = null;
+
+  if (rank === 'S') {
+    const reasons: string[] = [];
+    if (bonusComplete) reasons.push('bonus goal');
+    if (destructionPct >= 85) reasons.push(`${destructionPct}% destruction`);
+    if (accuracyPct >= 90) reasons.push(`${accuracyPct}% accuracy`);
+    summary = `3 stars + ${reasons.join(' & ')}`;
+  } else if (rank === 'A') {
+    if (stars >= 3) {
+      summary = '3 stars earned';
+      nextHint = 'S Rank: complete bonus goal, 85% destruction, or 90% accuracy';
+    } else {
+      const reasons: string[] = [];
+      if (bonusComplete) reasons.push('bonus goal');
+      if (destructionPct >= 75) reasons.push(`${destructionPct}% destruction`);
+      if (accuracyPct >= 80) reasons.push(`${accuracyPct}% accuracy`);
+      summary = `${stars} stars + ${reasons.join(' & ')}`;
+      nextHint = 'S Rank: reach 3 stars with a mastery bonus';
+    }
+  } else if (rank === 'B') {
+    if (stars >= 2) {
+      summary = '2 stars earned';
+      nextHint = 'A Rank: bonus goal, 75% destruction, 80% accuracy, or 3 stars';
+    } else {
+      const reasons: string[] = [];
+      if (bonusComplete) reasons.push('bonus goal');
+      if (destructionPct >= 60) reasons.push(`${destructionPct}% destruction`);
+      if (accuracyPct >= 75) reasons.push(`${accuracyPct}% accuracy`);
+      summary = `1 star + ${reasons.join(' & ')}`;
+      nextHint = 'A Rank: reach 2 stars with a mastery bonus';
+    }
+  } else {
+    summary = stars >= 1 ? '1 star clear' : 'Cleared below 1 star';
+    nextHint = 'B Rank: reach 2 stars, or 1 star with bonus / 60% destruction / 75% accuracy';
+  }
+
+  return { rank, summary, nextHint, criteria };
 }
 
 function validateProgress(raw: unknown): Record<number, LevelProgress> {
@@ -766,6 +866,8 @@ export interface SaveLevelStats {
   birdsUsed?: number;
   rank?: LevelRank;
   challengeComplete?: boolean;
+  /** Score excluding challenge-mode bonus reward so normal-mode bestScore stays uninflated. */
+  baseScore?: number;
 }
 
 export function saveLevelProgress(
@@ -780,10 +882,16 @@ export function saveLevelProgress(
 
   const safeStars = Number.isFinite(stars) ? sanitizeStars(stars) : 0;
   const safeScore = Number.isFinite(score) ? sanitizeScore(score) : 0;
+  const normalScore =
+    stats?.challengeComplete &&
+    typeof stats.baseScore === 'number' &&
+    Number.isFinite(stats.baseScore)
+      ? sanitizeScore(stats.baseScore)
+      : safeScore;
   const prev = current[levelId] ?? { stars: 0, bestScore: 0 };
   const record: LevelProgress = {
     stars: Math.max(prev.stars, safeStars),
-    bestScore: Math.max(prev.bestScore, safeScore),
+    bestScore: Math.max(prev.bestScore, normalScore),
     completed: true,
   };
   if (prev.bonusComplete || bonusComplete) {

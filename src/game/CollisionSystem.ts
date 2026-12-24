@@ -1,5 +1,13 @@
 import Matter from 'matter-js';
 import { soundEngine } from './audio';
+import {
+  EXPLOSION_LIMITS,
+  MATERIAL_PROPERTIES,
+  clampVelocity,
+  computeChainFuseDelay,
+  computeExplosionFalloff,
+  computeImpactDamage,
+} from './materials';
 import type { ParticleShape } from './ParticleSystem';
 import {
   PIG_STATS,
@@ -63,6 +71,9 @@ interface CollisionEventItem {
   a: Matter.Body;
   b: Matter.Body;
   speed: number;
+  normalX: number;
+  normalY: number;
+  penetration: number;
 }
 
 export interface CollisionContext {
@@ -80,6 +91,7 @@ export interface CollisionContext {
   deferChainReactions?: boolean;
   onShotEvent?: (kind: 'pig' | 'block' | 'tnt' | 'ground', label?: string) => void;
   onBlast?: (x: number, y: number, radius: number, isBarrel: boolean) => void;
+  onImpactFlash?: (intensity: number, color: string) => void;
   onObstacleHit?: (body: Matter.Body, kind: 'bumper' | 'iron_pillar', bird: ActiveBirdEntity | null) => void;
   spawnBurst: (
     x: number,
@@ -122,6 +134,7 @@ export interface CollisionProfileSnapshot {
   avgFlushMs: number;
   maxFlushMs: number;
   lastBatchCount: number;
+  lastDedupedCount: number;
   totalProcessed: number;
   flushCount: number;
 }
@@ -135,27 +148,42 @@ function nowMs(): number {
     : Date.now();
 }
 
+function pairKey(idA: number, idB: number): number {
+  const lo = idA < idB ? idA : idB;
+  const hi = idA < idB ? idB : idA;
+  return lo * 65536 + hi;
+}
+
 export class CollisionSystem {
   private pendingCollisions: CollisionEventItem[] = [];
   private processingCollisions: CollisionEventItem[] = [];
+  private pendingPairIndex = new Map<number, number>();
   private pendingCollisionCount = 0;
+  private dedupedThisBatch = 0;
   private comboCount = 0;
   private comboTimer = 0;
   private chainCount = 0;
   private chainTimer = 0;
+  private chainDetonationsThisWave = 0;
   private explosionDepth = 0;
+  private activeBlastBodyIds = new Set<number>();
 
   // Lightweight rolling collision profiler
   private lastFlushMs = 0;
   private avgFlushMs = 0;
   private maxFlushMs = 0;
   private lastBatchCount = 0;
+  private lastDedupedCount = 0;
   private totalProcessed = 0;
   private flushCount = 0;
 
   public resetQueue(): void {
     this.pendingCollisionCount = 0;
+    this.pendingPairIndex.clear();
+    this.dedupedThisBatch = 0;
     this.explosionDepth = 0;
+    this.chainDetonationsThisWave = 0;
+    this.activeBlastBodyIds.clear();
   }
 
   public resetProfile(): void {
@@ -163,6 +191,7 @@ export class CollisionSystem {
     this.avgFlushMs = 0;
     this.maxFlushMs = 0;
     this.lastBatchCount = 0;
+    this.lastDedupedCount = 0;
     this.totalProcessed = 0;
     this.flushCount = 0;
   }
@@ -173,6 +202,7 @@ export class CollisionSystem {
       avgFlushMs: this.avgFlushMs,
       maxFlushMs: this.maxFlushMs,
       lastBatchCount: this.lastBatchCount,
+      lastDedupedCount: this.lastDedupedCount,
       totalProcessed: this.totalProcessed,
       flushCount: this.flushCount,
     };
@@ -183,6 +213,7 @@ export class CollisionSystem {
     this.comboTimer = 0;
     this.chainCount = 0;
     this.chainTimer = 0;
+    this.chainDetonationsThisWave = 0;
   }
 
   public tickCombo(dt: number): void {
@@ -299,20 +330,63 @@ export class CollisionSystem {
       const pair = pairs[i];
       const a = pair.bodyA;
       const b = pair.bodyB;
+      if (a.id === b.id) continue;
       const dvx = a.velocity.x - b.velocity.x;
       const dvy = a.velocity.y - b.velocity.y;
       const speedSq = dvx * dvx + dvy * dvy;
-      if (speedSq > MIN_COLLISION_SPEED_SQ) {
-        const speed = Math.sqrt(speedSq);
-        const idx = this.pendingCollisionCount++;
-        const slot = this.pendingCollisions[idx];
-        if (slot) {
-          slot.a = a;
-          slot.b = b;
-          slot.speed = speed;
+      if (speedSq <= MIN_COLLISION_SPEED_SQ) continue;
+
+      const speed = Math.sqrt(speedSq);
+      const col = pair.collision;
+      let normalX = col?.normal?.x ?? 0;
+      let normalY = col?.normal?.y ?? 0;
+      const nLen = Math.hypot(normalX, normalY);
+      if (nLen > 0.001) {
+        normalX /= nLen;
+        normalY /= nLen;
+      } else {
+        const dx = b.position.x - a.position.x;
+        const dy = b.position.y - a.position.y;
+        const dLen = Math.hypot(dx, dy);
+        if (dLen > 0.001) {
+          normalX = dx / dLen;
+          normalY = dy / dLen;
         } else {
-          this.pendingCollisions.push({ a, b, speed });
+          normalX = 1;
+          normalY = 0;
         }
+      }
+      const penetration = Math.max(0, col?.depth ?? 0);
+
+      // Deduplicate identical body pairs within the same physics tick, keeping the strongest contact
+      const key = pairKey(a.id, b.id);
+      const existingIdx = this.pendingPairIndex.get(key);
+      if (existingIdx !== undefined) {
+        this.dedupedThisBatch++;
+        const existing = this.pendingCollisions[existingIdx];
+        if (existing && speed > existing.speed) {
+          existing.a = a;
+          existing.b = b;
+          existing.speed = speed;
+          existing.normalX = normalX;
+          existing.normalY = normalY;
+          existing.penetration = Math.max(existing.penetration, penetration);
+        }
+        continue;
+      }
+
+      const idx = this.pendingCollisionCount++;
+      this.pendingPairIndex.set(key, idx);
+      const slot = this.pendingCollisions[idx];
+      if (slot) {
+        slot.a = a;
+        slot.b = b;
+        slot.speed = speed;
+        slot.normalX = normalX;
+        slot.normalY = normalY;
+        slot.penetration = penetration;
+      } else {
+        this.pendingCollisions.push({ a, b, speed, normalX, normalY, penetration });
       }
     }
   }
@@ -327,16 +401,28 @@ export class CollisionSystem {
     this.pendingCollisions = this.processingCollisions;
     this.processingCollisions = tmp;
     const count = this.pendingCollisionCount;
+    const deduped = this.dedupedThisBatch;
     this.pendingCollisionCount = 0;
+    this.dedupedThisBatch = 0;
+    this.pendingPairIndex.clear();
 
     for (let i = 0; i < count; i++) {
       const item = this.processingCollisions[i];
-      this.processCollision(item.a, item.b, item.speed, ctx);
+      this.processCollision(
+        item.a,
+        item.b,
+        item.speed,
+        ctx,
+        item.normalX,
+        item.normalY,
+        item.penetration,
+      );
     }
 
     const dtMs = Math.max(0, nowMs() - t0);
     this.lastFlushMs = dtMs;
     this.lastBatchCount = count;
+    this.lastDedupedCount = deduped;
     this.totalProcessed += count;
     this.flushCount++;
     this.avgFlushMs = this.flushCount === 1 ? dtMs : this.avgFlushMs * 0.85 + dtMs * 0.15;
@@ -371,6 +457,9 @@ export class CollisionSystem {
     b: Matter.Body,
     speed: number,
     ctx: CollisionContext,
+    normalX?: number,
+    normalY?: number,
+    penetration = 0,
   ): void {
     const blkA = ctx.bodyToBlock.get(a.id);
     const blkB = ctx.bodyToBlock.get(b.id);
@@ -435,6 +524,7 @@ export class CollisionSystem {
         ctx.spawnBurst(bx, ringY - 6, '#94a3b8', 10, 'rect', 5.8);
         ctx.addShake(hitBird.type === 'terence' ? 15 : 12);
         ctx.addHitStop?.(0.045);
+        ctx.onImpactFlash?.(0.28, hitBird.type === 'silver' ? '#e0f2fe' : '#fde68a');
 
         const slamRadius = hitBird.type === 'terence' ? 148 : 132;
         const slamDmg = hitBird.type === 'terence' ? 36 : 30;
@@ -547,35 +637,67 @@ export class CollisionSystem {
         ? 1.65
         : 1;
 
+    // Derive impact direction alignment (head-on vs glancing scrape) and contact intensity
+    let normalAlignment = 1;
+    if (normalX !== undefined && normalY !== undefined && speed > 0.001) {
+      const dvx = a.velocity.x - b.velocity.x;
+      const dvy = a.velocity.y - b.velocity.y;
+      const relSpeed = Math.hypot(dvx, dvy);
+      if (relSpeed > 0.001) {
+        normalAlignment = Math.abs((dvx * normalX + dvy * normalY) / relSpeed);
+      }
+    }
+    const contactIntensity = 1 + Math.min(0.25, Math.max(0, penetration) * 0.02);
+
     // Velocity-scaled impact punch on hard high-speed collisions
     if (isBirdHit && speed >= 11 && (blkA || blkB || pigA || pigB)) {
       ctx.addHitStop?.(Math.min(0.042, 0.02 + (speed - 11) * 0.002));
       ctx.addShake(Math.min(13, speed * 0.72));
+      ctx.onImpactFlash?.(0.18, '#fef9c3');
     } else if (!isBirdHit && speed >= 6.5 && (blkA?.material === 'stone' || blkB?.material === 'stone')) {
       ctx.addShake(Math.min(5.5, speed * 0.35));
     }
 
     if (blkA && !blkA.destroyed) {
-      const dmg =
-        speed *
-        baseMult *
-        materialBonusFor(blkA) *
-        (blkA.material === 'stone' ? 1 : stoneCrushA);
-      this.damageBlock(blkA, dmg, ctx, contactX, contactY);
+      const dmg = computeImpactDamage({
+        material: blkA.material,
+        relativeSpeed: speed,
+        normalAlignment,
+        strikerMass: b.mass,
+        targetMass: a.mass,
+        isBirdHit,
+        baseMult,
+        materialBonus: materialBonusFor(blkA),
+        stoneCrush: blkA.material === 'stone' ? 1 : stoneCrushA,
+        contactIntensity,
+      });
+      if (dmg > 0) {
+        this.damageBlock(blkA, dmg, ctx, contactX, contactY, normalX, normalY);
+      }
     }
     if (blkB && !blkB.destroyed) {
-      const dmg =
-        speed *
-        baseMult *
-        materialBonusFor(blkB) *
-        (blkB.material === 'stone' ? 1 : stoneCrushB);
-      this.damageBlock(blkB, dmg, ctx, contactX, contactY);
+      const dmg = computeImpactDamage({
+        material: blkB.material,
+        relativeSpeed: speed,
+        normalAlignment,
+        strikerMass: a.mass,
+        targetMass: b.mass,
+        isBirdHit,
+        baseMult,
+        materialBonus: materialBonusFor(blkB),
+        stoneCrush: blkB.material === 'stone' ? 1 : stoneCrushB,
+        contactIntensity,
+      });
+      if (dmg > 0) {
+        this.damageBlock(blkB, dmg, ctx, contactX, contactY, normalX, normalY);
+      }
     }
+    const dirFactor = 0.65 + 0.35 * normalAlignment;
     if (pigA && !pigA.destroyed) {
-      this.damagePig(pigA, speed * baseMult * 1.45 * stoneCrushPig, ctx);
+      this.damagePig(pigA, speed * baseMult * 1.45 * stoneCrushPig * dirFactor, ctx);
     }
     if (pigB && !pigB.destroyed) {
-      this.damagePig(pigB, speed * baseMult * 1.45 * stoneCrushPig, ctx);
+      this.damagePig(pigB, speed * baseMult * 1.45 * stoneCrushPig * dirFactor, ctx);
     }
   }
 
@@ -585,19 +707,12 @@ export class CollisionSystem {
     ctx: CollisionContext,
     contactX?: number,
     contactY?: number,
+    normalX?: number,
+    normalY?: number,
   ): void {
-    if (block.destroyed) return;
-    const matFactor =
-      block.material === 'glass'
-        ? 1.75
-        : block.material === 'barrel'
-          ? 1.6
-          : block.material === 'tnt'
-            ? 1.4
-            : block.material === 'wood'
-              ? 1.0
-              : 0.56;
-    block.hp -= rawDmg * matFactor;
+    if (block.destroyed || !Number.isFinite(rawDmg) || rawDmg <= 0) return;
+    const spec = MATERIAL_PROPERTIES[block.material];
+    block.hp -= rawDmg * spec.damageFactor;
     soundEngine.playImpact(block.material, Math.min(1, rawDmg / 18));
 
     if (block.hp <= 0) {
@@ -605,45 +720,47 @@ export class CollisionSystem {
       return;
     }
 
-    if (rawDmg >= 3.2) {
-      block.flashTimer = 0.095;
-      const fx = contactX ?? block.body.position.x;
-      const fy = contactY ?? block.body.position.y;
-      const chipColor =
-        block.material === 'glass'
-          ? '#e0f2fe'
-          : block.material === 'stone'
-            ? '#cbd5e1'
-            : block.material === 'tnt' || block.material === 'barrel'
-              ? '#fb923c'
-              : '#dfa05c';
-      const chipShape: ParticleShape =
-        block.material === 'glass'
-          ? 'glass_shard'
-          : block.material === 'wood'
-            ? 'splinter'
-            : block.material === 'tnt' || block.material === 'barrel'
-              ? 'ember'
-              : 'rect';
-      ctx.spawnBurst(fx, fy, chipColor, block.material === 'stone' ? 3 : 4, chipShape, 3.6);
-      if (block.material === 'stone') {
-        ctx.spawnBurst(fx, fy, '#cbd5e1', 2, 'dust', 2.2);
-      } else if (block.material === 'wood' && rawDmg >= 6.5) {
-        ctx.spawnBurst(fx, fy, '#e7c697', 2, 'dust', 2.0);
-      }
-    }
+    const prevStage = block.damageStage;
     const ratio = block.hp / block.maxHp;
     if (ratio < 0.36) {
       block.damageStage = 2;
-      if (
-        ctx.deferChainReactions &&
-        (block.material === 'tnt' || block.material === 'barrel') &&
-        block.fuseTimer === undefined
-      ) {
-        this.primeFuse(block, 0.42, ctx);
-      }
     } else if (ratio < 0.72) {
       block.damageStage = 1;
+    }
+    const stageAdvanced = block.damageStage > prevStage;
+
+    if (rawDmg >= Math.max(3.2, spec.breakThreshold) || stageAdvanced) {
+      block.flashTimer = Math.min(0.14, 0.08 + Math.min(0.06, rawDmg * 0.002));
+      const fx = contactX ?? block.body.position.x;
+      const fy = contactY ?? block.body.position.y;
+      const bias =
+        normalX !== undefined && normalY !== undefined
+          ? { vx: normalX * 1.4, vy: normalY * 1.4 - 0.6 }
+          : undefined;
+      ctx.spawnBurst(
+        fx,
+        fy,
+        spec.chipColor,
+        stageAdvanced ? (block.material === 'stone' ? 5 : 6) : block.material === 'stone' ? 3 : 4,
+        spec.chipShape,
+        stageAdvanced ? 4.4 : 3.6,
+        bias,
+      );
+      if (block.material === 'stone') {
+        ctx.spawnBurst(fx, fy, spec.dustColor, stageAdvanced ? 4 : 2, 'dust', 2.4, bias);
+      } else if (block.material === 'wood' && (rawDmg >= 6.5 || stageAdvanced)) {
+        ctx.spawnBurst(fx, fy, spec.dustColor, stageAdvanced ? 3 : 2, 'dust', 2.2, bias);
+      }
+    }
+
+    if (
+      block.damageStage === 2 &&
+      ctx.deferChainReactions &&
+      (block.material === 'tnt' || block.material === 'barrel') &&
+      block.fuseTimer === undefined &&
+      this.chainDetonationsThisWave < EXPLOSION_LIMITS.MAX_CHAIN_DETONATIONS
+    ) {
+      this.primeFuse(block, 0.42, ctx);
     }
   }
 
@@ -675,16 +792,26 @@ export class CollisionSystem {
 
     if (block.material === 'tnt' || block.material === 'barrel') {
       const isBarrel = block.material === 'barrel';
-      const blastRadius = isBarrel ? 215 : 185;
-      const blastStrength = isBarrel ? 0.31 : 0.26;
+      const spec = MATERIAL_PROPERTIES[block.material];
+      const blastRadius = spec.blastRadius ?? (isBarrel ? 215 : 185);
+      const blastStrength = spec.blastStrength ?? (isBarrel ? 0.31 : 0.26);
+      const baseBlast = spec.scoreValue;
       ctx.onShotEvent?.('tnt');
       this.chainCount++;
       this.chainTimer = 1.8;
+      this.chainDetonationsThisWave++;
+      const allowSecondaryBlast =
+        this.chainDetonationsThisWave <= EXPLOSION_LIMITS.MAX_CHAIN_DETONATIONS;
+      if (!allowSecondaryBlast) {
+        ctx.spawnBurst(x, y, spec.chipColor, 5, spec.chipShape, 5.2, debrisBias);
+        ctx.spawnBurst(x, y, spec.dustColor, 4, 'dust', 3.4, debrisBias);
+        soundEngine.playBlockBreak('wood');
+        return;
+      }
       ctx.addHitStop?.(isBarrel ? 0.062 : 0.055);
       if (awardScore) {
         this.comboCount++;
         this.comboTimer = 1.65;
-        const baseBlast = isBarrel ? 1800 : 1500;
         const chainBonus = this.chainCount >= 2 ? Math.round((this.chainCount - 1) * 400) : 0;
         const totalPts = baseBlast + chainBonus;
         const prefix = this.chainCount >= 2 ? `CHAIN ×${this.chainCount} ` : '';
@@ -704,7 +831,7 @@ export class CollisionSystem {
         ctx.spawnBurst(x, y, '#991b1b', 7, 'shard', 7.4);
       }
       ctx.onBlast?.(x, y, blastRadius, isBarrel);
-      this.triggerExplosion(x, y, blastRadius, blastStrength, true, ctx, isBarrel);
+      this.triggerExplosion(x, y, blastRadius, blastStrength, true, ctx, isBarrel, block.body.id);
       return;
     }
 
@@ -746,7 +873,7 @@ export class CollisionSystem {
     if (awardScore) {
       this.comboCount++;
       this.comboTimer = 1.65;
-      const basePts = block.material === 'stone' ? 600 : block.material === 'wood' ? 400 : 250;
+      const basePts = MATERIAL_PROPERTIES[block.material].scoreValue;
       const mult = this.comboCount >= 6 ? 2.5 : this.comboCount >= 4 ? 2 : this.comboCount >= 2 ? 1.5 : 1;
       const pts = Math.round(basePts * mult);
       const label =
@@ -821,12 +948,16 @@ export class CollisionSystem {
     isTnt: boolean,
     ctx: CollisionContext,
     isBarrel = false,
+    sourceBodyId?: number,
   ): void {
-    if (this.explosionDepth > 4) return;
+    if (this.explosionDepth >= EXPLOSION_LIMITS.MAX_DEPTH) return;
+    if (sourceBodyId !== undefined && this.activeBlastBodyIds.has(sourceBodyId)) return;
     this.explosionDepth++;
+    if (sourceBodyId !== undefined) this.activeBlastBodyIds.add(sourceBodyId);
     try {
       soundEngine.playExplosion(isBarrel, isBarrel ? 1.18 : isTnt ? 1.0 : 0.86);
       ctx.addShake(isBarrel ? 21 : isTnt ? 18 : 14);
+      ctx.onImpactFlash?.(isBarrel ? 0.45 : isTnt ? 0.36 : 0.26, isBarrel ? '#fed7aa' : '#fef9c3');
       ctx.triggerSlowMo(1.0);
 
       // Inner hot white-gold blast core flash + shockwave rings + soot plume
@@ -854,7 +985,10 @@ export class CollisionSystem {
       // Wake every structure body so nothing stays frozen after a blast removes lower supports
       this.wakeAll(ctx);
 
-      for (const blk of ctx.blocks) {
+      // Gather targets within blast radius and prioritize closest up to MAX_TARGETS_PER_BLAST
+      const targets: Array<{ blk: BlockEntity; dx: number; dy: number; dist: number }> = [];
+      for (let i = 0; i < ctx.blocks.length; i++) {
+        const blk = ctx.blocks[i];
         if (blk.destroyed) continue;
         const dx = blk.body.position.x - x;
         const dy = blk.body.position.y - y;
@@ -863,43 +997,71 @@ export class CollisionSystem {
           Matter.Sleeping.set(blk.body, false);
         }
         if (dist < radius && dist > 0.001) {
-          const falloff = 1 - dist / radius;
-          const f = falloff * strength * Math.max(0.6, blk.body.mass * 0.25);
-          // Slight off-center force application + spin impulse so beams cartwheel naturally
-          Matter.Body.applyForce(blk.body, blk.body.position, {
-            x: (dx / dist) * f,
-            y: (dy / dist) * f - f * 0.38,
-          });
-          const torqueDir = dx >= 0 ? 1 : -1;
-          Matter.Body.setAngularVelocity(
-            blk.body,
-            blk.body.angularVelocity + torqueDir * (0.08 + falloff * 0.16),
-          );
-
-          if (
-            ctx.deferChainReactions &&
-            (blk.material === 'tnt' || blk.material === 'barrel')
-          ) {
-            const delay = 0.14 + (dist / radius) * 0.22;
-            this.primeFuse(blk, delay, ctx);
-          } else {
-            this.damageBlock(
-              blk,
-              falloff * (blk.material === 'tnt' || blk.material === 'barrel' ? 46 : 64),
-              ctx,
-            );
-          }
+          targets.push({ blk, dx, dy, dist });
         }
       }
 
-      for (const pig of ctx.pigs) {
+      if (targets.length > EXPLOSION_LIMITS.MAX_TARGETS_PER_BLAST) {
+        targets.sort((a, b) => a.dist - b.dist);
+        targets.length = EXPLOSION_LIMITS.MAX_TARGETS_PER_BLAST;
+      }
+
+      const blastSpec = isBarrel ? MATERIAL_PROPERTIES.barrel : MATERIAL_PROPERTIES.tnt;
+      const coreBlockDmg = blastSpec.blastDamage ?? 64;
+      const coreChainDmg = blastSpec.chainDamage ?? 46;
+
+      for (let i = 0; i < targets.length; i++) {
+        const { blk, dx, dy, dist } = targets[i];
+        if (blk.destroyed) continue;
+        const falloff = computeExplosionFalloff(dist, radius);
+        const f = falloff * strength * Math.max(0.6, blk.body.mass * 0.25);
+        // Slight off-center force application + spin impulse so beams cartwheel naturally
+        Matter.Body.applyForce(blk.body, blk.body.position, {
+          x: (dx / dist) * f,
+          y: (dy / dist) * f - f * 0.38,
+        });
+        const clampedVel = clampVelocity(
+          blk.body.velocity.x + (dx / dist) * falloff * 5.2,
+          blk.body.velocity.y + (dy / dist) * falloff * 5.2 - falloff * 2.0,
+        );
+        Matter.Body.setVelocity(blk.body, clampedVel);
+        const torqueDir = dx >= 0 ? 1 : -1;
+        Matter.Body.setAngularVelocity(
+          blk.body,
+          Math.max(-0.55, Math.min(0.55, blk.body.angularVelocity + torqueDir * (0.08 + falloff * 0.16))),
+        );
+
+        const isExplosive = blk.material === 'tnt' || blk.material === 'barrel';
+        if (ctx.deferChainReactions && isExplosive) {
+          if (this.chainDetonationsThisWave < EXPLOSION_LIMITS.MAX_CHAIN_DETONATIONS) {
+            this.primeFuse(blk, computeChainFuseDelay(dist, radius, blk.material === 'barrel'), ctx);
+          }
+        } else if (isExplosive && this.chainDetonationsThisWave >= EXPLOSION_LIMITS.MAX_CHAIN_DETONATIONS) {
+          // Stop unbounded chain reactions cleanly while still blasting the crate away
+          this.destroyBlock(blk, false, ctx);
+        } else {
+          this.damageBlock(
+            blk,
+            falloff * (isExplosive ? coreChainDmg : coreBlockDmg),
+            ctx,
+            blk.body.position.x,
+            blk.body.position.y,
+            dx / dist,
+            dy / dist,
+          );
+        }
+      }
+
+      const pigRadius = radius * 1.2;
+      for (let i = 0; i < ctx.pigs.length; i++) {
+        const pig = ctx.pigs[i];
         if (pig.destroyed) continue;
         const dx = pig.body.position.x - x;
         const dy = pig.body.position.y - y;
         const dist = Math.hypot(dx, dy);
-        if (dist < radius * 1.2) {
+        if (dist < pigRadius) {
           Matter.Sleeping.set(pig.body, false);
-          const falloff = 1 - dist / (radius * 1.2);
+          const falloff = computeExplosionFalloff(dist, pigRadius);
           if (dist > 0.001 && pig.hp > 95 * falloff) {
             Matter.Body.applyForce(pig.body, pig.body.position, {
               x: (dx / dist) * falloff * 0.06,
@@ -910,6 +1072,7 @@ export class CollisionSystem {
         }
       }
     } finally {
+      if (sourceBodyId !== undefined) this.activeBlastBodyIds.delete(sourceBodyId);
       this.explosionDepth--;
     }
   }

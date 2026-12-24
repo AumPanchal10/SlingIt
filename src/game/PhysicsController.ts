@@ -1,5 +1,6 @@
 import Matter from 'matter-js';
 import type { BlockEntity, PigEntity } from './CollisionSystem';
+import { MATERIAL_PROPERTIES } from './materials';
 import {
   BIRD_META,
   PIG_STATS,
@@ -14,14 +15,6 @@ import {
 export interface PhysicsControllerOptions {
   onCollisionStart?: (pairs: Matter.Pair[]) => void;
 }
-
-const BLOCK_DENSITY: Record<BlockMaterial, number> = {
-  wood: 0.0018,
-  glass: 0.0011,
-  stone: 0.0042,
-  tnt: 0.0016,
-  barrel: 0.0017,
-};
 
 /**
  * Owns Matter.js engine creation, gravity, ground slab, body lifecycle helpers,
@@ -145,12 +138,13 @@ export class PhysicsController {
     material: BlockMaterial,
     angle: number,
   ): Matter.Body {
+    const spec = MATERIAL_PROPERTIES[material];
     const body = Matter.Bodies.rectangle(x, y, w, h, {
       angle,
-      density: BLOCK_DENSITY[material],
-      friction: material === 'glass' ? 0.35 : 0.72,
-      restitution: material === 'glass' ? 0.14 : 0.08,
-      frictionAir: 0.012,
+      density: spec.density,
+      friction: spec.friction,
+      restitution: spec.restitution,
+      frictionAir: spec.frictionAir,
       sleepThreshold: 75,
       label: `block:${material}`,
     });

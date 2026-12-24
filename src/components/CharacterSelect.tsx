@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { LEVELS, dedupeBirdSquad, getChallengeVariant } from '../game/levels';
 import { BIRD_META, BIRD_TYPES, type BirdType } from '../game/types';
+import { AbilityPreview } from './AbilityPreview';
 import { BirdPortrait } from './CharacterPortraits';
 import { LevelPreviewSvg } from './LevelPreviewSvg';
 
@@ -39,11 +40,17 @@ const STAT_ROWS: Array<{
 
 interface CharacterSelectProps {
   levelId: number;
+  reducedMotion?: boolean;
   onBack: () => void;
   onLaunch: (levelId: number, squad: BirdType[], challengeMode?: boolean) => void;
 }
 
-export function CharacterSelect({ levelId, onBack, onLaunch }: CharacterSelectProps) {
+export function CharacterSelect({
+  levelId,
+  reducedMotion = false,
+  onBack,
+  onLaunch,
+}: CharacterSelectProps) {
   const level = LEVELS.find((l) => l.id === levelId) ?? LEVELS[0];
   const challenge = getChallengeVariant(level);
 
@@ -312,6 +319,9 @@ export function CharacterSelect({ levelId, onBack, onLaunch }: CharacterSelectPr
                   </div>
                 </div>
               </div>
+
+              {/* Animated ability preview before selecting */}
+              <AbilityPreview bird={featuredBird} reducedMotion={reducedMotion} />
 
               {/* Character stat bars */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2.5 border-t border-white/10 pt-4">

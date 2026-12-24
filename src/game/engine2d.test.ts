@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMockCanvas2DContext } from '../test/canvasMock';
 import { FeatherFling2DEngine } from './engine2d';
 import { isLevelUnlocked, loadProgress } from './levels';
+import { createDefaultSettings } from './settings';
 import type { GameHudSnapshot } from './types';
 
 function setDocumentHidden(hidden: boolean) {
@@ -367,13 +368,14 @@ describe('FeatherFling2DEngine gameplay & loop guarantees', () => {
       finishVictory: () => void;
     };
 
-    // Exhaust the 1 allowed ability on Level 6
+    // Exhaust the 1 allowed ability on Level 6 without triggering on this shot
     internal.abilitiesUsed = 1;
     internal.state.phase = 'launched';
     internal.activeBird = { type: 'chuck', abilityUsed: false, visible: true };
     engine.triggerBirdAbility();
 
     expect(lastHud.abilityReady).toBe(false);
+    expect(lastHud.abilityState).toBe('none');
     expect(lastHud.progressHint).toMatch(/ability limit reached/i);
 
     // Victory emits peakCombo and mastery rank
@@ -455,6 +457,59 @@ describe('FeatherFling2DEngine gameplay & loop guarantees', () => {
     engine.nextLevel();
     expect(lastHud.levelId).toBe(3);
     expect(lastHud.challengeMode).toBe(false);
+
+    engine.dispose();
+  });
+
+  it('respects reducedMotion and graphicsQuality for destruction hit-stop, flash, streaks, and burst scaling', () => {
+    const engine = createEngine();
+    engine.loadLevel(1, 'aiming');
+
+    const internal = engine as unknown as {
+      hitStopTimer: number;
+      impactFlash: number;
+      addHitStop: (d: number) => void;
+      addImpactFlash: (intensity: number, color: string) => void;
+      getCollisionContext: () => {
+        spawnBurst: (x: number, y: number, color: string, count: number, shape: string, speed: number) => void;
+        spawnStreak?: (x: number, y: number, angle: number, color: string, count?: number, length?: number) => void;
+      };
+      particles: {
+        spawnBurst: (...args: unknown[]) => void;
+        spawnStreak: (...args: unknown[]) => void;
+      };
+    };
+
+    const burstSpy = vi.spyOn(internal.particles, 'spawnBurst');
+    const streakSpy = vi.spyOn(internal.particles, 'spawnStreak');
+
+    // Reduced motion suppresses hit-stop and screen impact flash
+    engine.applySettings({
+      ...createDefaultSettings(),
+      graphicsQuality: 'high',
+      reducedMotion: true,
+    });
+    internal.addHitStop(0.05);
+    internal.addImpactFlash(0.4, '#fef9c3');
+    expect(internal.hitStopTimer).toBe(0);
+    expect(internal.impactFlash).toBe(0);
+
+    // Low graphics quality suppresses impact flash & streaks and scales down particle bursts
+    engine.applySettings({
+      ...createDefaultSettings(),
+      graphicsQuality: 'low',
+      reducedMotion: false,
+    });
+    internal.addHitStop(0.04);
+    expect(internal.hitStopTimer).toBe(0.04);
+    internal.addImpactFlash(0.4, '#fef9c3');
+    expect(internal.impactFlash).toBe(0);
+
+    const ctx = internal.getCollisionContext();
+    ctx.spawnBurst(100, 100, '#fff', 10, 'dust', 5);
+    expect(burstSpy).toHaveBeenCalledWith(100, 100, '#fff', 6, 'dust', 5, undefined);
+    ctx.spawnStreak?.(100, 100, 0, '#fff', 1, 40);
+    expect(streakSpy).not.toHaveBeenCalled();
 
     engine.dispose();
   });

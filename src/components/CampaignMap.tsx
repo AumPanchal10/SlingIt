@@ -1,6 +1,8 @@
-import { Award, CheckCircle2, Flame, Lock, Mountain, Sparkles, Star, Trees, Snowflake } from 'lucide-react';
+import { Award, CheckCircle2, Crown, Flame, Lock, Mountain, Sparkles, Star, Trees, Snowflake } from 'lucide-react';
+import { getBossByTheme } from '../game/bosses';
 import { CAMPAIGN_CHAPTERS, getChapterProgress, type CampaignChapter } from '../game/campaign';
 import { LEVELS, isLevelUnlocked } from '../game/levels';
+import type { BossProgressRecord } from '../game/persistence';
 import {
   BIRD_META,
   type DifficultyTier,
@@ -72,9 +74,11 @@ const DIFFICULTY_TEXT: Record<DifficultyTier, string> = {
 
 interface CampaignMapProps {
   progress: Record<number, LevelProgress>;
+  bosses?: Partial<Record<ThemeId, BossProgressRecord>>;
   themeFilter: ThemeFilter;
   difficultyFilter: DifficultyFilter;
   onSelectLevel: (levelId: number) => void;
+  onSelectBoss?: (theme: ThemeId) => void;
 }
 
 function ChapterPathSvg({
@@ -137,6 +141,8 @@ function renderChapterSection(
   progress: Record<number, LevelProgress>,
   difficultyFilter: DifficultyFilter,
   onSelectLevel: (levelId: number) => void,
+  bosses?: Partial<Record<ThemeId, BossProgressRecord>>,
+  onSelectBoss?: (theme: ThemeId) => void,
 ) {
   const chapterLevels = chapter.levelIds
     .map((id) => LEVELS.find((l) => l.id === id))
@@ -344,21 +350,81 @@ function renderChapterSection(
           );
         })}
       </div>
+
+      {/* Biome Boss Encounter Footer */}
+      {onSelectBoss && (() => {
+        const boss = getBossByTheme(chapter.theme);
+        const rec = bosses?.[chapter.theme];
+        const unlocked = cp.isUnlocked;
+        return (
+          <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between rounded-2xl border border-rose-400/35 bg-gradient-to-r from-rose-950/65 via-slate-950/85 to-slate-900/85 px-3.5 py-2.5">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-rose-400/45 bg-rose-500/20 text-rose-300">
+                <Crown className="h-4.5 w-4.5" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-display text-sm font-bold text-white truncate">
+                    Boss · {boss.name}
+                  </span>
+                  {rec?.defeated && (
+                    <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-300">
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      Defeated
+                    </span>
+                  )}
+                </div>
+                <div className="truncate text-[11px] font-medium text-slate-300">
+                  Weak Point: {boss.weakPoint.label} · {boss.attackLabel}
+                  {rec?.bestScore ? ` · Best ${rec.bestScore.toLocaleString()}` : ''}
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              disabled={!unlocked}
+              onClick={() => onSelectBoss(chapter.theme)}
+              className={`flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold transition-colors shrink-0 ${
+                unlocked
+                  ? 'bg-rose-500 text-white hover:bg-rose-400 cursor-pointer shadow'
+                  : 'bg-slate-800 text-slate-400 border border-white/10 cursor-not-allowed'
+              }`}
+            >
+              {unlocked ? (
+                <>
+                  <Crown className="h-3.5 w-3.5" />
+                  <span>{rec?.defeated ? 'Rematch Boss' : 'Fight Boss'}</span>
+                </>
+              ) : (
+                <>
+                  <Lock className="h-3.5 w-3.5" />
+                  <span>Locked</span>
+                </>
+              )}
+            </button>
+          </div>
+        );
+      })()}
     </section>
   );
 }
 
 export function CampaignMap({
   progress,
+  bosses,
   themeFilter,
   difficultyFilter,
   onSelectLevel,
+  onSelectBoss,
 }: CampaignMapProps) {
   const chapters = CAMPAIGN_CHAPTERS.filter(
     (ch) => themeFilter === 'all' || ch.theme === themeFilter,
   );
   const rendered = chapters
-    .map((ch) => renderChapterSection(ch, progress, difficultyFilter, onSelectLevel))
+    .map((ch) =>
+      renderChapterSection(ch, progress, difficultyFilter, onSelectLevel, bosses, onSelectBoss),
+    )
     .filter(Boolean);
 
   if (rendered.length === 0) {

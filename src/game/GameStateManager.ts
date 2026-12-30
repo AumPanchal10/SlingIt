@@ -65,6 +65,34 @@ export class GameStateManager {
     return def;
   }
 
+  public loadCustomLevelState(def: LevelDef, targetPhase: GamePhase, previousBest = 0): LevelDef {
+    this.level = def;
+    this.bestScore = previousBest;
+    this.previousBest = previousBest;
+    this.bestDestructionPct = 0;
+    this.bestAccuracyPct = 0;
+    this.fewestBirdsUsed = 0;
+    this.attempts = 0;
+    this.bestRank = undefined;
+    this.lastRank = 'C';
+    this.challengeComplete = false;
+    this.challengeBestScore = 0;
+    this.score = 0;
+    this.starsEarned = 0;
+    this.bonusBirds = 0;
+    this.isNewBest = false;
+    this.phase = targetPhase;
+
+    this.introTimer = 0;
+    this.settleTimer = 0;
+    this.quietTimer = 0;
+    this.slowMoTimer = 0;
+    this.slowMoCooldown = 0;
+    this.hintTimer = 0;
+    this.progressHint = '';
+    return def;
+  }
+
   public addScore(points: number): void {
     this.score += points;
   }

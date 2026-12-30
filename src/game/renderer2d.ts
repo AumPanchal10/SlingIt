@@ -364,7 +364,12 @@ export function drawSlingshotBack(
   pullRatio = 0,
   flexX = 0,
   bandWave = 0,
+  palette?: { outer: string; inner: string; bandTip: string; pouch: string; band: string },
 ): void {
+  const outer = palette?.outer ?? '#3b210e';
+  const inner = palette?.inner ?? '#603519';
+  const bandTip = palette?.bandTip ?? '#d4a04a';
+  const band = palette?.band ?? '#2b190f';
   const sx = WORLD_2D.SLING_X;
   const gY = WORLD_2D.GROUND_Y;
   const clampedPull = Math.max(0, Math.min(1, pullRatio));
@@ -385,14 +390,14 @@ export function drawSlingshotBack(
   ctx.save();
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
-  ctx.strokeStyle = '#3b210e';
+  ctx.strokeStyle = outer;
   ctx.lineWidth = 22;
   ctx.beginPath();
   ctx.moveTo(sx + 6, gY - 76);
   ctx.lineTo(tipX, WORLD_2D.POUCH_Y - 2);
   ctx.stroke();
 
-  ctx.strokeStyle = '#603519';
+  ctx.strokeStyle = inner;
   ctx.lineWidth = 14;
   ctx.beginPath();
   ctx.moveTo(sx + 6, gY - 76);
@@ -400,11 +405,11 @@ export function drawSlingshotBack(
   ctx.stroke();
 
   // Brass band tip
-  ctx.fillStyle = '#d4a04a';
+  ctx.fillStyle = bandTip;
   ctx.fillRect(tipX - 9, WORLD_2D.POUCH_Y - 8, 18, 8);
 
   // Back elastic band (thins, curves & vibrates with tension!)
-  ctx.strokeStyle = clampedPull > 0.72 ? '#451f10' : '#2b190f';
+  ctx.strokeStyle = clampedPull > 0.72 ? '#451f10' : band;
   ctx.lineWidth = bandW;
   ctx.beginPath();
   ctx.moveTo(anchorX, anchorY);
@@ -431,7 +436,13 @@ export function drawSlingshotFront(
   pullRatio = 0,
   flexX = 0,
   bandWave = 0,
+  palette?: { outer: string; inner: string; bandTip: string; pouch: string; band: string },
 ): void {
+  const outer = palette?.outer ?? '#3b210e';
+  const inner = palette?.inner ?? '#8b5228';
+  const bandTip = palette?.bandTip ?? '#eab308';
+  const pouch = palette?.pouch ?? '#5c3317';
+  const band = palette?.band ?? '#3d2214';
   const sx = WORLD_2D.SLING_X;
   const gY = WORLD_2D.GROUND_Y;
   const clampedPull = Math.max(0, Math.min(1, pullRatio));
@@ -455,8 +466,8 @@ export function drawSlingshotFront(
     ctx.rotate(tilt * 0.65);
     ctx.scale(1 - clampedPull * 0.14, 1 + clampedPull * 0.12);
   }
-  ctx.fillStyle = '#5c3317';
-  ctx.strokeStyle = '#2d180a';
+  ctx.fillStyle = pouch;
+  ctx.strokeStyle = outer;
   ctx.lineWidth = 2.5;
   ctx.beginPath();
   ctx.roundRect(-7, -11, 14, 22, 5);
@@ -465,7 +476,7 @@ export function drawSlingshotFront(
   ctx.restore();
 
   // Front elastic band (deforms smoothly & catches rubber sheen under load)
-  ctx.strokeStyle = clampedPull > 0.72 ? '#5c2814' : '#3d2214';
+  ctx.strokeStyle = clampedPull > 0.72 ? '#5c2814' : band;
   ctx.lineWidth = bandW;
   ctx.beginPath();
   ctx.moveTo(anchorX, anchorY);
@@ -493,7 +504,7 @@ export function drawSlingshotFront(
   ctx.stroke();
 
   // Main oak trunk + front fork (flexes under pull & recoil)
-  ctx.strokeStyle = '#3b210e';
+  ctx.strokeStyle = outer;
   ctx.lineWidth = 26;
   ctx.beginPath();
   ctx.moveTo(sx, gY - 10);
@@ -501,7 +512,7 @@ export function drawSlingshotFront(
   ctx.lineTo(tipX, WORLD_2D.POUCH_Y - 2);
   ctx.stroke();
 
-  ctx.strokeStyle = '#8b5228';
+  ctx.strokeStyle = inner;
   ctx.lineWidth = 17;
   ctx.beginPath();
   ctx.moveTo(sx, gY - 10);
@@ -518,9 +529,9 @@ export function drawSlingshotFront(
   ctx.lineTo(tipX - 3, WORLD_2D.POUCH_Y - 2);
   ctx.stroke();
 
-  // Brass wraps
-  ctx.fillStyle = '#eab308';
-  ctx.strokeStyle = '#713f12';
+  // Brass / metallic wraps
+  ctx.fillStyle = bandTip;
+  ctx.strokeStyle = outer;
   ctx.lineWidth = 2;
   ctx.fillRect(tipX - 9, WORLD_2D.POUCH_Y - 8, 19, 8);
   ctx.strokeRect(tipX - 9, WORLD_2D.POUCH_Y - 8, 19, 8);

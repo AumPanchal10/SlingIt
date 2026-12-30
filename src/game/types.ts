@@ -31,7 +31,14 @@ export type BlockShape = 'rect' | 'triangle' | 'wedge_l' | 'wedge_r';
 export type DifficultyTier = 'easy' | 'intermediate' | 'advanced';
 export type LevelRank = 'S' | 'A' | 'B' | 'C';
 
-export type PlatformKind = 'island' | 'terrace' | 'moving' | 'suspended';
+export type PlatformKind =
+  | 'island'
+  | 'terrace'
+  | 'moving'
+  | 'suspended'
+  | 'ice'
+  | 'bridge'
+  | 'rotating';
 
 export type ObstacleKind = 'bumper' | 'iron_pillar';
 
@@ -73,6 +80,8 @@ export interface PlatformMotion {
 }
 
 export interface PlatformDef {
+  /** Optional stable identifier used by pressure switches and chain reactions */
+  id?: string;
   /** Center X in 2D world pixels */
   x: number;
   /** Top surface Y in 2D world pixels */
@@ -83,6 +92,55 @@ export interface PlatformDef {
   motion?: PlatformMotion;
   /** Top anchor Y for suspended cables (defaults to 40) */
   anchorY?: number;
+  /** Angular speed in rad/s for rotating beam platforms */
+  angularSpeed?: number;
+  /** Starting angle in radians for rotating beam platforms */
+  initialAngle?: number;
+  /** Impact hits required before a collapsing bridge gives way */
+  maxHits?: number;
+}
+
+export type EnvironmentZoneKind = 'wind_tunnel' | 'gravity_zone';
+
+export interface EnvironmentZoneDef {
+  id: string;
+  kind: EnvironmentZoneKind;
+  /** Center X in 2D world pixels */
+  x: number;
+  /** Center Y in 2D world pixels */
+  y: number;
+  w: number;
+  h: number;
+  /** Directional force X per unit mass for wind tunnels */
+  forceX?: number;
+  /** Directional force Y per unit mass for wind tunnels */
+  forceY?: number;
+  /** Local gravity multiplier for gravity zones (0.25 = low-g, -0.3 = updraft, 1.8 = heavy) */
+  gravityScale?: number;
+  label?: string;
+}
+
+export type PressureSwitchAction = 'detonate' | 'collapse' | 'chain';
+
+export interface PressureSwitchDef {
+  id: string;
+  /** Center X in 2D world pixels */
+  x: number;
+  /** Center Y in 2D world pixels */
+  y: number;
+  w: number;
+  h: number;
+  action: PressureSwitchAction;
+  /** Optional target platform ID for 'collapse' actions */
+  targetPlatformId?: string;
+  /** Target world coordinates for 'detonate' actions (or visual cable anchor) */
+  targetX?: number;
+  targetY?: number;
+  /** Blast radius when action is 'detonate' */
+  blastRadius?: number;
+  /** Chained switch IDs triggered when action is 'chain' */
+  chainIds?: string[];
+  label?: string;
 }
 
 export interface ObstacleDef {
@@ -130,6 +188,8 @@ export interface LevelDef {
   bonusObjective?: BonusObjectiveDef;
   birds: BirdType[];
   platforms?: PlatformDef[];
+  zones?: EnvironmentZoneDef[];
+  switches?: PressureSwitchDef[];
   blocks: BlockDef[];
   pigs: PigDef[];
   starThresholds: [number, number, number];
@@ -477,6 +537,36 @@ export interface GameHudSnapshot {
   challengeObjectiveMet?: boolean;
   challengeFailedReason?: string;
   challengeTimeLeftSec?: number;
+  playMode?: 'campaign' | 'daily' | 'weekly' | 'endless' | 'boss';
+  mutatorId?: string | null;
+  mutatorLabel?: string;
+  mutatorDescription?: string;
+  dailyDateKey?: string;
+  dailyStreak?: number;
+  weeklyWeekKey?: string;
+  victoryAnim?: 'confetti' | 'fireworks' | 'aurora';
+  endlessWave?: number;
+  endlessBestWave?: number;
+  endlessWaveBonus?: number;
+  bossTheme?: ThemeId;
+  bossName?: string;
+  bossTitle?: string;
+  bossHp?: number;
+  bossMaxHp?: number;
+  bossPhase?: 1 | 2 | 3;
+  bossPhaseLabel?: string;
+  bossWeakPointLabel?: string;
+  bossAttackLabel?: string;
+  bossAttackPct?: number;
+  bossRewardScore?: number;
+  runTimeSec?: number;
+  bestTimeSec?: number;
+  isNewSpeedrunBest?: boolean;
+  hasShotReplay?: boolean;
+  hasBestGhost?: boolean;
+  ghostEnabled?: boolean;
+  replayPlaying?: boolean;
+  leaderboardRank?: number;
   bonusObjective?: {
     label: string;
     achieved: boolean;

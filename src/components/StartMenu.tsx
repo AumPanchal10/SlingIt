@@ -3,9 +3,12 @@ import {
   ArrowLeft,
   Award,
   BookOpen,
+  CalendarDays,
   Camera,
+  Check,
   Flame,
   Grid2x2,
+  Infinity as InfinityIcon,
   Lock,
   Map as MapIcon,
   Maximize,
@@ -18,6 +21,7 @@ import {
 } from 'lucide-react';
 import { ACHIEVEMENTS } from '../game/achievements';
 import { LEVELS, isLevelUnlocked } from '../game/levels';
+import type { BossProgressRecord } from '../game/persistence';
 import {
   BIRD_META,
   type DifficultyTier,
@@ -84,6 +88,18 @@ interface StartMenuProps {
   onOpenGuide?: () => void;
   onOpenProgress?: () => void;
   unlockedAchievementCount?: number;
+  onStartDaily?: () => void;
+  onStartWeekly?: () => void;
+  onStartEndless?: () => void;
+  dailyCompletedToday?: boolean;
+  dailyStreak?: number;
+  dailyMutatorName?: string;
+  weeklyCompleted?: boolean;
+  weeklyMutatorName?: string;
+  endlessBestWave?: number;
+  endlessBestScore?: number;
+  bosses?: Partial<Record<ThemeId, BossProgressRecord>>;
+  onStartBoss?: (theme: ThemeId) => void;
 }
 
 export function StartMenu({
@@ -101,6 +117,18 @@ export function StartMenu({
   onOpenGuide,
   onOpenProgress,
   unlockedAchievementCount = 0,
+  onStartDaily,
+  onStartWeekly,
+  onStartEndless,
+  dailyCompletedToday = false,
+  dailyStreak = 0,
+  dailyMutatorName,
+  weeklyCompleted = false,
+  weeklyMutatorName,
+  endlessBestWave = 0,
+  endlessBestScore = 0,
+  bosses,
+  onStartBoss,
 }: StartMenuProps) {
   const [themeFilter, setThemeFilter] = useState<ThemeFilter>('all');
   const [difficultyFilter, setDifficultyFilter] = useState<DifficultyFilter>('all');
@@ -386,6 +414,79 @@ export function StartMenu({
               </button>
             )}
           </div>
+
+          {(onStartDaily || onStartWeekly || onStartEndless) && (
+            <div className="pointer-events-auto flex w-full max-w-sm sm:max-w-2xl flex-col sm:flex-row items-stretch justify-center gap-2.5 px-2">
+              {onStartDaily && (
+                <button
+                  type="button"
+                  onClick={onStartDaily}
+                  className="flex min-h-[48px] flex-1 items-center justify-between gap-3 rounded-2xl bg-slate-950/80 px-4 py-2.5 text-left text-white border border-amber-300/30 hover:border-amber-300/65 hover:bg-slate-900/90 transition-colors cursor-pointer"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <CalendarDays className="h-5 w-5 shrink-0 text-amber-300" />
+                    <div className="min-w-0">
+                      <div className="font-display text-sm font-bold leading-tight text-amber-200 flex items-center gap-1.5">
+                        <span>Daily</span>
+                        {dailyCompletedToday && (
+                          <Check className="h-3.5 w-3.5 text-emerald-300 shrink-0" aria-label="Completed today" />
+                        )}
+                      </div>
+                      <div className="truncate text-[11px] font-medium text-slate-300 tabular-nums">
+                        {dailyMutatorName ? `${dailyMutatorName} · ` : ''}
+                        {dailyStreak > 0 ? `${dailyStreak}d streak` : 'New siege today'}
+                      </div>
+                    </div>
+                  </div>
+                </button>
+              )}
+
+              {onStartWeekly && (
+                <button
+                  type="button"
+                  onClick={onStartWeekly}
+                  className="flex min-h-[48px] flex-1 items-center justify-between gap-3 rounded-2xl bg-slate-950/80 px-4 py-2.5 text-left text-white border border-purple-300/35 hover:border-purple-300/70 hover:bg-slate-900/90 transition-colors cursor-pointer"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Trophy className="h-5 w-5 shrink-0 text-purple-300" />
+                    <div className="min-w-0">
+                      <div className="font-display text-sm font-bold leading-tight text-purple-200 flex items-center gap-1.5">
+                        <span>Weekly</span>
+                        {weeklyCompleted && (
+                          <Check className="h-3.5 w-3.5 text-emerald-300 shrink-0" aria-label="Completed this week" />
+                        )}
+                      </div>
+                      <div className="truncate text-[11px] font-medium text-slate-300">
+                        {weeklyMutatorName ? `${weeklyMutatorName} · High reward` : 'Rotating weekly gauntlet'}
+                      </div>
+                    </div>
+                  </div>
+                </button>
+              )}
+
+              {onStartEndless && (
+                <button
+                  type="button"
+                  onClick={onStartEndless}
+                  className="flex min-h-[48px] flex-1 items-center justify-between gap-3 rounded-2xl bg-slate-950/80 px-4 py-2.5 text-left text-white border border-sky-300/30 hover:border-sky-300/65 hover:bg-slate-900/90 transition-colors cursor-pointer"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <InfinityIcon className="h-5 w-5 shrink-0 text-sky-300" />
+                    <div className="min-w-0">
+                      <div className="font-display text-sm font-bold leading-tight text-sky-200">
+                        Endless Siege
+                      </div>
+                      <div className="truncate text-[11px] font-medium text-slate-300 tabular-nums">
+                        {endlessBestWave > 0
+                          ? `Best Wave ${endlessBestWave} · ${endlessBestScore.toLocaleString()}`
+                          : 'Escalating waves & mutators'}
+                      </div>
+                    </div>
+                  </div>
+                </button>
+              )}
+            </div>
+          )}
         </div>
       ) : (
         <div className="relative z-10 flex min-h-0 flex-1 flex-col items-center justify-center py-3 sm:py-4">
@@ -498,11 +599,13 @@ export function StartMenu({
               {viewMode === 'map' ? (
                 <CampaignMap
                   progress={progress}
+                  bosses={bosses}
                   themeFilter={themeFilter}
                   difficultyFilter={difficultyFilter}
                   onSelectLevel={(id) =>
                     onCustomizeLevel ? onCustomizeLevel(id) : onSelectLevel(id)
                   }
+                  onSelectBoss={onStartBoss}
                 />
               ) : (
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">

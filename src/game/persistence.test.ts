@@ -2,8 +2,13 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import {
   SAVE_SCHEMA_VERSION,
   SAVE_STORAGE_KEY,
+  deserializeSaveRecord,
   loadSaveData,
+  migrateV1ToV2,
   recordBirdShotProgress,
+  recordBossResult,
+  recordDailyChallengeResult,
+  recordEndlessWaveResult,
   saveCampaignOrChallengeResult,
   selectActiveCosmetic,
 } from './persistence';
@@ -27,6 +32,37 @@ describe('persistence v2', () => {
     expect(loaded.levels[1]).toMatchObject({ stars: 3, bestScore: 21000, rank: 'S' });
     expect(loaded.levels[2]).toMatchObject({ stars: 2, bestScore: 17000 });
     expect(window.localStorage.getItem(SAVE_STORAGE_KEY)).toBeTruthy();
+  });
+
+  it('unlocks earned achievements and grants cosmetic rewards when migrating a completed legacy v1 save', () => {
+    window.localStorage.setItem(
+      'featherfling2d_progress_v1',
+      JSON.stringify({
+        1: { stars: 3, bestScore: 20000, completed: true, rank: 'S' },
+        2: { stars: 3, bestScore: 24000, completed: true, rank: 'S' },
+        3: { stars: 3, bestScore: 23000, completed: true, rank: 'S' },
+        4: { stars: 3, bestScore: 22000, completed: true, rank: 'A' },
+      }),
+    );
+
+    const migrated = loadSaveData();
+    expect(migrated.achievements.meadow_conqueror).toBeDefined();
+    expect(migrated.unlockedCosmetics).toContain('meadow_gold');
+
+    // Verify persisted in localStorage v2 record, not just derived on render
+    const persisted = JSON.parse(window.localStorage.getItem(SAVE_STORAGE_KEY) ?? '{}');
+    expect(persisted.achievements?.meadow_conqueror).toBeDefined();
+    expect(persisted.unlockedCosmetics).toContain('meadow_gold');
+
+    // Player can immediately equip the reward earned via legacy progress
+    const equipped = selectActiveCosmetic('meadow_gold');
+    expect(equipped.selectedCosmetic).toBe('meadow_gold');
+
+    // Reloading again keeps unlocked state idempotent (same unlockedAt timestamp)
+    const firstUnlockedAt = migrated.achievements.meadow_conqueror?.unlockedAt;
+    const reloaded = loadSaveData();
+    expect(reloaded.achievements.meadow_conqueror?.unlockedAt).toBe(firstUnlockedAt);
+    expect(reloaded.selectedCosmetic).toBe('meadow_gold');
   });
 
   it('recovers safely from corrupted or malformed JSON without throwing', () => {
@@ -126,5 +162,101 @@ describe('persistence v2', () => {
     const equipped = selectActiveCosmetic('meadow_gold');
     expect(equipped.selectedCosmetic).toBe('meadow_gold');
     expect(loadSaveData().selectedCosmetic).toBe('meadow_gold');
+  });
+
+  it('keeps v1-to-v2 migration pure and explicitly dispatches by schema version', () => {
+    const migrated = migrateV1ToV2({
+      1: { stars: 3, bestScore: 19000, completed: true },
+      999: { stars: 3, bestScore: 50000 }, // invalid level ID stripped
+    });
+    expect(migrated.version).toBe(2);
+    expect(migrated.levels[1]).toEqual({ stars: 3, bestScore: 19000, completed: true });
+    expect(migrated.levels[999]).toBeUndefined();
+    expect(window.localStorage.getItem(SAVE_STORAGE_KEY)).toBeNull();
+
+    // Unversioned payload triggers migration flag and merges missing legacy levels
+    const unversioned = deserializeSaveRecord(
+      { levels: { 2: { stars: 2, bestScore: 15000, completed: true } } },
+      { 1: { stars: 3, bestScore: 19000, completed: true } },
+    );
+    expect(unversioned.changed).toBe(true);
+    expect(unversioned.data.version).toBe(2);
+    expect(unversioned.data.levels[1]?.bestScore).toBe(19000);
+    expect(unversioned.data.levels[2]?.bestScore).toBe(15000);
+
+    // Explicit v2 payload with no missing legacy levels does not trigger redundant rewrite
+    const current = deserializeSaveRecord(
+      {
+        version: 2,
+        levels: { 1: { stars: 3, bestScore: 21000, completed: true } },
+      },
+      { 1: { stars: 1, bestScore: 10000, completed: true } },
+    );
+    expect(current.changed).toBe(false);
+    expect(current.data.levels[1]?.bestScore).toBe(21000);
+  });
+
+  it('tracks consecutive daily streaks idempotently and persists endless personal bests', () => {
+    // Day 1 clear starts streak at 1
+    let save = recordDailyChallengeResult('2026-12-28', 18000, true);
+    expect(save.daily?.streak).toBe(1);
+    expect(save.daily?.totalCompleted).toBe(1);
+
+    // Replaying same date keeps higher score without double-incrementing streak
+    save = recordDailyChallengeResult('2026-12-28', 22500, true);
+    expect(save.daily?.streak).toBe(1);
+    expect(save.daily?.totalCompleted).toBe(1);
+    expect(save.daily?.bestScoreByDate['2026-12-28']).toBe(22500);
+
+    // Consecutive day increments streak to 2
+    save = recordDailyChallengeResult('2026-12-29', 19000, true);
+    expect(save.daily?.streak).toBe(2);
+    expect(save.daily?.bestStreak).toBe(2);
+    expect(save.daily?.totalCompleted).toBe(2);
+
+    // Skipping a day resets current streak to 1 while preserving bestStreak
+    save = recordDailyChallengeResult('2026-12-31', 17500, true);
+    expect(save.daily?.streak).toBe(1);
+    expect(save.daily?.bestStreak).toBe(2);
+    expect(save.daily?.totalCompleted).toBe(3);
+
+    // Endless waves track best wave, high score, and total waves cleared
+    save = recordEndlessWaveResult(1, 14000);
+    save = recordEndlessWaveResult(2, 31000);
+    expect(save.endless).toEqual({
+      bestWave: 2,
+      bestScore: 31000,
+      totalWavesCleared: 2,
+    });
+    expect(loadSaveData().endless?.bestWave).toBe(2);
+  });
+
+  it('persists biome boss attempts, victory flag, bestScore, and fewest birds independently', () => {
+    let save = recordBossResult('canyon', { defeated: false, score: 9000, birdsUsed: 4 });
+    expect(save.bosses?.canyon).toEqual({
+      defeated: false,
+      bestScore: 0,
+      bestBirdsUsed: 0,
+      attempts: 1,
+    });
+
+    save = recordBossResult('canyon', { defeated: true, score: 32000, birdsUsed: 4 });
+    expect(save.bosses?.canyon).toEqual({
+      defeated: true,
+      bestScore: 32000,
+      bestBirdsUsed: 4,
+      attempts: 2,
+    });
+
+    // Better clear updates both bestScore and bestBirdsUsed; failed rematch preserves both
+    save = recordBossResult('canyon', { defeated: true, score: 35000, birdsUsed: 2 });
+    save = recordBossResult('canyon', { defeated: false, score: 1000, birdsUsed: 5 });
+    expect(save.bosses?.canyon).toEqual({
+      defeated: true,
+      bestScore: 35000,
+      bestBirdsUsed: 2,
+      attempts: 4,
+    });
+    expect(Object.keys(save.levels)).toHaveLength(0);
   });
 });

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMockCanvas2DContext } from '../test/canvasMock';
 import { FeatherFling2DEngine } from './engine2d';
 import { isLevelUnlocked, loadProgress } from './levels';
+import { createEmptySaveData, loadSaveData, persistSaveData } from './persistence';
 import { createDefaultSettings } from './settings';
 import type { GameHudSnapshot } from './types';
 
@@ -513,6 +514,278 @@ describe('FeatherFling2DEngine gameplay & loop guarantees', () => {
 
     engine.dispose();
   });
-});
 
+  it('records failed Time Trial timeout attempts once, preserves best score/metric, ignores restarts, and does not unlock levels', () => {
+    // Seed Level 1 with a completed Time Trial record
+    const seed = createEmptySaveData();
+    seed.levels[1] = {
+      stars: 3,
+      bestScore: 21000,
+      completed: true,
+      rank: 'S',
+      attempts: 1,
+      challengeComplete: true,
+      challengeBestScore: 22500,
+      challenges: {
+        time_trial: {
+          completed: true,
+          bestScore: 22500,
+          bestValue: 18.4,
+          attempts: 1,
+        },
+      },
+    };
+    persistSaveData(seed);
+
+    const engine = createEngine();
+    engine.startChallengeLevel(1, 'time_trial');
+
+    const internal = engine as unknown as {
+      stepSimulation: (simDt: number, rawDt: number) => void;
+    };
+
+    // Partial run followed by restart must NOT record an attempt
+    internal.stepSimulation(10, 10);
+    engine.restartLevel();
+    expect(loadSaveData().levels[1].challenges?.time_trial?.attempts).toBe(1);
+
+    // Expire Time Trial countdown (Level 1 time limit is 40s)
+    internal.stepSimulation(41, 41);
+    expect(lastHud.phase).toBe('failed');
+    expect(lastHud.challengeObjectiveMet).toBe(false);
+    expect(lastHud.challengeFailedReason).toMatch(/Time limit expired/i);
+
+    const afterTimeout = loadSaveData().levels[1];
+    expect(afterTimeout.bestScore).toBe(21000);
+    expect(afterTimeout.challenges?.time_trial).toEqual({
+      completed: true,
+      bestScore: 22500,
+      bestValue: 18.4,
+      attempts: 2,
+    });
+
+    // Additional ticks after timeout must NOT increment attempts again
+    internal.stepSimulation(5, 5);
+    expect(loadSaveData().levels[1].challenges?.time_trial?.attempts).toBe(2);
+
+    // Timing out an uncompleted level must NOT mark it completed or unlock the next level
+    engine.startChallengeLevel(2, 'time_trial');
+    internal.stepSimulation(45, 45);
+    expect(lastHud.phase).toBe('failed');
+    const lv2 = loadSaveData().levels[2];
+    expect(lv2?.completed).toBeUndefined();
+    expect(lv2?.challenges?.time_trial).toEqual({
+      completed: false,
+      bestScore: 0,
+      attempts: 1,
+    });
+    expect(isLevelUnlocked(3, loadSaveData().levels)).toBe(false);
+
+    engine.dispose();
+  });
+
+  it('runs Daily Challenge and Endless Siege with active mutators and resets physics on returning to campaign', () => {
+    window.localStorage.clear();
+    const engine = createEngine();
+
+    const internal = engine as unknown as {
+      physics: { getGravity: () => { x: number; y: number; scale: number } };
+      finishVictory: () => void;
+    };
+
+    // Daily Challenge launches with mutator & preserves empty campaign levels on victory
+    engine.startDailyChallenge('2026-12-30');
+    expect(lastHud.playMode).toBe('daily');
+    expect(lastHud.dailyDateKey).toBe('2026-12-30');
+    expect(lastHud.mutatorId).toBeTruthy();
+
+    internal.finishVictory();
+    expect(lastHud.phase).toBe('victory');
+    expect(lastHud.dailyStreak).toBe(1);
+    expect(loadSaveData().daily?.totalCompleted).toBe(1);
+    expect(Object.keys(loadSaveData().levels)).toHaveLength(0);
+
+    // Endless Siege starts Wave 1, records clear, advances to Wave 2 with active mutator
+    engine.startEndlessSiege(1, 2026);
+    expect(lastHud.playMode).toBe('endless');
+    expect(lastHud.endlessWave).toBe(1);
+    expect(lastHud.mutatorId).toBeNull();
+
+    internal.finishVictory();
+    expect(loadSaveData().endless?.bestWave).toBe(1);
+
+    engine.nextLevel();
+    expect(lastHud.playMode).toBe('endless');
+    expect(lastHud.endlessWave).toBe(2);
+    expect(lastHud.mutatorId).toBeTruthy();
+
+    // Returning to campaign resets gravity back to standard 1.0 and clears mode tags
+    engine.startGame(1);
+    expect(lastHud.playMode).toBe('campaign');
+    expect(lastHud.mutatorId).toBeNull();
+    expect(internal.physics.getGravity().y).toBe(1.0);
+
+    engine.dispose();
+  });
+
+  it('executes biome boss weak-point crits, phase shifts, periodic attacks, and victory persistence', () => {
+    window.localStorage.clear();
+    const engine = createEngine();
+
+    const internal = engine as unknown as {
+      bossEntity: { id: number; hp: number; maxHp: number; body: { position: { x: number; y: number }; angle: number } } | null;
+      blocks: Array<unknown>;
+      stepSimulation: (simDt: number, rawDt: number) => void;
+      transformBossDamage: (
+        pig: NonNullable<typeof internal.bossEntity>,
+        dmg: number,
+        sourceKind: 'impact' | 'blast' | 'slam',
+        hitX?: number,
+        hitY?: number,
+      ) => number;
+      handleBossDamaged: (pig: NonNullable<typeof internal.bossEntity>) => void;
+      finishVictory: () => void;
+    };
+
+    engine.startBossBattle('meadow');
+    expect(lastHud.playMode).toBe('boss');
+    expect(lastHud.bossName).toBe('Bramble King');
+    expect(lastHud.bossPhase).toBe(1);
+    expect(internal.bossEntity).not.toBeNull();
+
+    const bossPig = internal.bossEntity!;
+    const blocksBefore = internal.blocks.length;
+
+    // Direct weak-point strike deals > 2x damage vs body hit
+    const bodyDmg = internal.transformBossDamage(bossPig, 20, 'impact', bossPig.body.position.x, bossPig.body.position.y + 10);
+    const weakDmg = internal.transformBossDamage(bossPig, 20, 'impact', bossPig.body.position.x, bossPig.body.position.y - 36);
+    expect(weakDmg).toBeGreaterThan(bodyDmg * 2);
+
+    // Crossing below 66% HP triggers Phase 2 and drops a volatile barrel counterplay block
+    bossPig.hp = Math.round(bossPig.maxHp * 0.55);
+    internal.handleBossDamaged(bossPig);
+    expect(lastHud.bossPhase).toBe(2);
+    expect(internal.blocks.length).toBeGreaterThan(blocksBefore);
+
+    // Advancing past attack interval fires Thorn Pulse attack
+    const blocksBeforeAttack = internal.blocks.length;
+    internal.stepSimulation(12, 12);
+    expect(internal.blocks.length).toBeGreaterThan(blocksBeforeAttack);
+
+    // Crossing below 33% HP triggers Phase 3
+    bossPig.hp = Math.round(bossPig.maxHp * 0.25);
+    internal.handleBossDamaged(bossPig);
+    expect(lastHud.bossPhase).toBe(3);
+
+    // Victory records boss defeat without altering campaign levels
+    internal.finishVictory();
+    expect(lastHud.phase).toBe('victory');
+    expect(loadSaveData().bosses?.meadow?.defeated).toBe(true);
+    expect(Object.keys(loadSaveData().levels)).toHaveLength(0);
+
+    engine.dispose();
+  });
+
+  it('activates boss environmental mechanics: switch chains, collapsing bridges, rotating beams, ice, and zones', () => {
+    window.localStorage.clear();
+    const engine = createEngine();
+
+    const internal = engine as unknown as {
+      platforms: Array<{
+        id?: string;
+        kind: string;
+        collapsed?: boolean;
+        angle?: number;
+        body: { friction: number; angle: number };
+      }>;
+      zones: Array<{ id: string; kind: string }>;
+      switches: Array<{ id: string; triggered: boolean }>;
+      triggerSwitchCascade: (id: string) => void;
+      stepSimulation: (simDt: number, rawDt: number) => void;
+    };
+
+    // Meadow Boss: chain switch collapses bridge AND triggers linked detonation switch
+    engine.startBossBattle('meadow');
+    const bridge = internal.platforms.find((p) => p.id === 'meadow_boss_bridge');
+    expect(bridge).toBeDefined();
+    expect(bridge?.collapsed).toBe(false);
+    expect(internal.switches.map((s) => s.id)).toEqual(['meadow_sw_1', 'meadow_sw_2']);
+
+    internal.triggerSwitchCascade('meadow_sw_1');
+    expect(internal.switches.every((s) => s.triggered)).toBe(true);
+    expect(bridge?.collapsed).toBe(true);
+
+    // Canyon Boss: rotating beam angle advances cleanly & wind tunnel is active
+    engine.startBossBattle('canyon');
+    const spinner = internal.platforms.find((p) => p.kind === 'rotating');
+    expect(spinner).toBeDefined();
+    expect(internal.zones.some((z) => z.kind === 'wind_tunnel')).toBe(true);
+    const startAngle = spinner!.angle ?? 0;
+    internal.stepSimulation(0.25, 0.25);
+    expect(spinner!.angle).not.toBeCloseTo(startAngle, 4);
+    expect(spinner!.body.angle).toBeCloseTo(spinner!.angle ?? 0, 6);
+
+    // Alpine Boss: ice platform uses slick low friction & includes low-G gravity zone
+    engine.startBossBattle('alpine');
+    const icePlatform = internal.platforms.find((p) => p.kind === 'ice');
+    expect(icePlatform).toBeDefined();
+    expect(icePlatform!.body.friction).toBeLessThan(0.1);
+    expect(internal.zones.some((z) => z.kind === 'gravity_zone')).toBe(true);
+
+    engine.dispose();
+  });
+
+  it('records shot replays, saves best-run ghost, updates speedrun PB, and toggles ghost/replay playback', () => {
+    window.localStorage.clear();
+    const engine = createEngine();
+
+    const internal = engine as unknown as {
+      runShotsRecorded: Array<unknown>;
+      runElapsedSec: number;
+      finishVictory: () => void;
+    };
+
+    engine.startGame(1);
+    expect(lastHud.hasBestGhost).toBe(false);
+    expect(lastHud.hasShotReplay).toBe(false);
+
+    // Seed a recorded shot and clear time, then win Level 1
+    internal.runElapsedSec = 9.4;
+    internal.runShotsRecorded.push({
+      bird: 'red',
+      shotIndex: 0,
+      points: [
+        { x: 250, y: 486, t: 0 },
+        { x: 640, y: 290, t: 0.6 },
+        { x: 960, y: 480, t: 1.3 },
+      ],
+      scoreDelta: 12000,
+      hitPig: true,
+      hitTnt: false,
+      powerPct: 80,
+      angleDeg: 35,
+      durationSec: 1.3,
+    });
+
+    internal.finishVictory();
+    expect(lastHud.phase).toBe('victory');
+    expect(lastHud.hasBestGhost).toBe(true);
+    expect(lastHud.hasShotReplay).toBe(true);
+    expect(lastHud.isNewSpeedrunBest).toBe(true);
+    expect(lastHud.leaderboardRank).toBe(1);
+    expect(loadSaveData().speedrun?.fastestByLevel[1]).toBeCloseTo(9.4, 1);
+    expect(loadSaveData().leaderboard).toHaveLength(1);
+
+    // Ghost toggle and replay playback reflect on HUD snapshot
+    expect(engine.toggleBestGhost()).toBe(false);
+    expect(lastHud.ghostEnabled).toBe(false);
+    expect(engine.toggleBestGhost()).toBe(true);
+    expect(lastHud.ghostEnabled).toBe(true);
+
+    expect(engine.startShotReplay()).toBe(true);
+    expect(lastHud.replayPlaying).toBe(true);
+
+    engine.dispose();
+  });
+});
 

@@ -1,5 +1,11 @@
 import Matter from 'matter-js';
 import type { BlockEntity, PigEntity } from './CollisionSystem';
+import {
+  BRIDGE_PLATFORM_FRICTION,
+  ICE_SURFACE_FRICTION,
+  ROTATING_PLATFORM_FRICTION,
+  STANDARD_PLATFORM_FRICTION,
+} from './environment';
 import { MATERIAL_PROPERTIES } from './materials';
 import {
   BIRD_META,
@@ -100,13 +106,37 @@ export class PhysicsController {
   }
 
   public createPlatformBody(pl: PlatformDef): Matter.Body {
+    const friction =
+      pl.kind === 'ice'
+        ? ICE_SURFACE_FRICTION
+        : pl.kind === 'bridge'
+          ? BRIDGE_PLATFORM_FRICTION
+          : pl.kind === 'rotating'
+            ? ROTATING_PLATFORM_FRICTION
+            : STANDARD_PLATFORM_FRICTION;
+    const restitution =
+      pl.kind === 'rotating' ? 0.42 : pl.kind === 'ice' ? 0.22 : 0.16;
+    const label =
+      pl.kind === 'suspended'
+        ? 'platform:suspended'
+        : pl.kind === 'ice'
+          ? 'platform:ice'
+          : pl.kind === 'bridge'
+            ? 'platform:bridge'
+            : pl.kind === 'rotating'
+              ? 'platform:rotating'
+              : 'ground';
     const body = Matter.Bodies.rectangle(pl.x, pl.topY + pl.h / 2, pl.w, pl.h, {
       isStatic: true,
       density: 0.005,
-      friction: 0.9,
-      restitution: 0.16,
-      label: pl.kind === 'suspended' ? 'platform:suspended' : 'ground',
+      friction,
+      restitution,
+      angle: pl.initialAngle ?? 0,
+      label,
     });
+    // Matter.js setStatic() overrides friction/restitution on creation; re-apply explicitly.
+    body.friction = friction;
+    body.restitution = restitution;
     this.addBody(body);
     return body;
   }
@@ -228,6 +258,16 @@ export class PhysicsController {
 
   public setVelocity(body: Matter.Body, vx: number, vy: number): void {
     Matter.Body.setVelocity(body, { x: vx, y: vy });
+  }
+
+  public setBodyAngle(body: Matter.Body, angle: number): void {
+    Matter.Body.setAngle(body, angle);
+  }
+
+  public applyForce(body: Matter.Body, fx: number, fy: number): void {
+    if (fx === 0 && fy === 0) return;
+    Matter.Sleeping.set(body, false);
+    Matter.Body.applyForce(body, body.position, { x: fx, y: fy });
   }
 
   public applyRadialPush(

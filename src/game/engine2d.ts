@@ -2,7 +2,25 @@ import type Matter from 'matter-js';
 import type { AchievementDef } from './achievements';
 import { soundEngine } from './audio';
 import { BirdAbilitySystem } from './BirdAbilitySystem';
-import { getChallengeByType } from './campaign';
+import {
+  computeBossHitMultiplier,
+  getBossByTheme,
+  getBossPhaseIndex,
+  isWeakPointHit,
+  type BossDef,
+  type BossPhase,
+} from './bosses';
+import { ChallengeController } from './ChallengeController';
+import { getDailyChallengeSpec, getLocalDateKey, type PlayMode } from './dailyChallenge';
+import { generateEndlessWave } from './endless';
+import {
+  advanceRotatingAngle,
+  computeZoneForces,
+  isSwitchTriggeredByBody,
+  resolveSwitchChain,
+  shouldBridgeCollapse,
+} from './environment';
+import { getMutator, type GameplayMutator } from './mutators';
 import {
   CollisionSystem,
   type ActiveBirdEntity,
@@ -14,10 +32,37 @@ import { GameStateManager } from './GameStateManager';
 import { InputController } from './InputController';
 import { ParticleSystem, type ParticlePoolStats } from './ParticleSystem';
 import { PhysicsController } from './PhysicsController';
-import { dedupeBirdSquad } from './levels';
+import { computeLevelRank, dedupeBirdSquad } from './levels';
 import { computeBlockMaxHp } from './materials';
 import { COSMETIC_REWARDS } from './mastery';
-import { loadSaveData, recordBirdShotProgress } from './persistence';
+import {
+  CHARACTER_SKINS,
+  DEFAULT_LOADOUT,
+  IMPACT_EFFECTS,
+  LAUNCH_EFFECTS,
+  SLINGSHOT_DESIGNS,
+  sanitizeLoadout,
+  type CustomizationLoadout,
+} from './customization';
+import { getLocalWeekKey, getWeeklyChallengeSpec } from './weeklyChallenge';
+import {
+  getBestRunReplay,
+  loadSaveData,
+  recordBirdShotProgress,
+  recordBossResult,
+  recordDailyChallengeResult,
+  recordEndlessWaveResult,
+  recordRunReplayAndCompetition,
+  recordWeeklyChallengeResult,
+  saveCampaignOrChallengeResult,
+} from './persistence';
+import {
+  computeLeaderboardScopeKey,
+  downsampleShotPoints,
+  type ReplayPoint,
+  type RunReplayDef,
+  type ShotReplayDef,
+} from './replays';
 import { Renderer2D } from './SceneRenderer2D';
 import {
   GRAPHICS_CONFIG,
@@ -35,13 +80,16 @@ import {
   type BlockShape,
   type ChallengeType,
   type CosmeticId,
+  type EnvironmentZoneDef,
   type GameHudSnapshot,
   type GamePhase,
   type HandInputState,
   type ObstacleDef,
+  type LevelDef,
   type PigType,
   type PlatformDef,
   type PredictedTarget,
+  type PressureSwitchDef,
 } from './types';
 
 export interface PlatformEntity extends PlatformDef {
@@ -52,6 +100,14 @@ export interface PlatformEntity extends PlatformDef {
   curTopY: number;
   detached?: boolean;
   detachTimer?: number;
+  collapsed?: boolean;
+  hitsTaken?: number;
+  angle?: number;
+}
+
+export interface SwitchEntity extends PressureSwitchDef {
+  triggered: boolean;
+  flashTimer: number;
 }
 
 export interface ObstacleEntity extends ObstacleDef {
@@ -80,6 +136,8 @@ export class FeatherFling2DEngine {
 
   // Entities
   private platforms: PlatformEntity[] = [];
+  private zones: EnvironmentZoneDef[] = [];
+  private switches: SwitchEntity[] = [];
   private obstacles: ObstacleEntity[] = [];
   private blocks: BlockEntity[] = [];
   private pigs: PigEntity[] = [];
@@ -121,11 +179,22 @@ export class FeatherFling2DEngine {
   private currentShotAbilityUsed = false;
   private currentShotCounted = false;
   private shotsHit = 0;
-  private challengeMode = false;
-  private challengeType: ChallengeType = 'classic';
-  private challengeElapsedSec = 0;
-  private challengeObjectiveMet: boolean | undefined = undefined;
-  private challengeFailedReason = '';
+  private readonly challenge = new ChallengeController();
+  private playMode: PlayMode = 'campaign';
+  private activeMutator: GameplayMutator | null = null;
+  private dailyDateKey = '';
+  private dailyStreak = 0;
+  private weeklyWeekKey = '';
+  private loadout: CustomizationLoadout = { ...DEFAULT_LOADOUT };
+  private endlessWave = 0;
+  private endlessBestWave = 0;
+  private endlessCumulativeScore = 0;
+  private endlessWaveBonus = 0;
+  private endlessSeed = 2026;
+  private activeBossDef: BossDef | null = null;
+  private bossEntity: PigEntity | null = null;
+  private bossPhase: BossPhase = 1;
+  private bossAttackTimer = 0;
   private shotBirdType: BirdType | null = null;
   private shotBlocksStart = 0;
   private shotPigsStart = 0;
@@ -140,6 +209,24 @@ export class FeatherFling2DEngine {
   private abilityCallout = '';
   private precisionAim = false;
   private slingRecoil = 0;
+
+  // Replay, best-run ghost & speedrun tracking
+  private runElapsedSec = 0;
+  private runShotsRecorded: ShotReplayDef[] = [];
+  private currentShotSamples: ReplayPoint[] = [];
+  private currentShotElapsedSec = 0;
+  private currentShotSampleTimer = 0;
+  private currentShotPowerPct = 0;
+  private currentShotAngleDeg = 0;
+  private currentShotFinalized = true;
+  private bestRunReplay: RunReplayDef | null = null;
+  private ghostEnabled = true;
+  private replayPlaying = false;
+  private replayShotIndex = 0;
+  private replayTimerSec = 0;
+  private lastLeaderboardRank: number | undefined = undefined;
+  private isNewSpeedrunBest = false;
+  private bestRunTimeSec: number | undefined = undefined;
 
   // Loop & HUD throttling
   private rafId = 0;
@@ -277,6 +364,11 @@ export class FeatherFling2DEngine {
     this.selectedCosmetic = cosmeticId;
   }
 
+  public setCustomizationLoadout(loadout: CustomizationLoadout): void {
+    this.loadout = sanitizeLoadout(loadout);
+    this.pushHud(true);
+  }
+
   private pulseHaptic(durationMs: number): void {
     if (!this.settings.hapticsEnabled) return;
     if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
@@ -303,6 +395,19 @@ export class FeatherFling2DEngine {
     if (kind === 'pig') this.currentShotHitPig = true;
     else if (kind === 'tnt') this.currentShotHitTnt = true;
     else if (kind === 'block') this.currentShotHitBlock = true;
+
+    if (kind !== 'ground' && this.loadout.impactEffect !== 'classic_dust' && this.activeBird) {
+      const fx =
+        IMPACT_EFFECTS.find((e) => e.id === this.loadout.impactEffect) ?? IMPACT_EFFECTS[0];
+      this.particles.spawnBurst(
+        this.activeBird.body.position.x,
+        this.activeBird.body.position.y,
+        fx.color,
+        5,
+        fx.shape,
+        5.2,
+      );
+    }
   };
 
   private triggerSlowMo = (duration: number, force = false): void => {
@@ -347,6 +452,20 @@ export class FeatherFling2DEngine {
       addHitStop: this.addHitStop,
       triggerSlowMo: this.triggerSlowMo,
       deferChainReactions: true,
+      ...(this.activeMutator
+        ? {
+            impactDamageMult: this.activeMutator.impactDamageMult,
+            blastRadiusMult: this.activeMutator.blastRadiusMult,
+            blastForceMult: this.activeMutator.blastForceMult,
+          }
+        : {}),
+      ...(this.activeBossDef && this.bossEntity
+        ? {
+            transformPigDamage: (pig, dmg, sourceKind, hitX, hitY) =>
+              this.transformBossDamage(pig, dmg, sourceKind, hitX, hitY),
+            onPigDamaged: (pig) => this.handleBossDamaged(pig),
+          }
+        : {}),
       onShotEvent: this.onShotEvent,
       onImpactFlash: this.addImpactFlash,
       spawnBurst: (x, y, color, count, shape, speed, bias) => {
@@ -362,6 +481,7 @@ export class FeatherFling2DEngine {
       },
       onBlast: this.handleBlast,
       onObstacleHit: this.handleObstacleHit,
+      onBridgeHit: this.handleBridgeHit,
       addPopupScore: this.addPopupScore,
     };
   }
@@ -427,6 +547,70 @@ export class FeatherFling2DEngine {
     this.addPopupScore(300, plat.body.position.x, plat.body.position.y - 36, 'SNAPPED!', '#fde047', 1.12);
   }
 
+  private handleBridgeHit = (bridgeBody: Matter.Body, speed: number): void => {
+    const plat = this.platforms.find((p) => p.body.id === bridgeBody.id);
+    if (!plat || plat.kind !== 'bridge' || plat.collapsed) return;
+    plat.hitsTaken = (plat.hitsTaken ?? 0) + (speed > 8 ? 2 : 1);
+    soundEngine.playImpact('wood', 0.78);
+    this.particles.spawnBurst(plat.x, plat.topY + plat.h * 0.5, '#b45309', 6, 'rect', 3.8);
+    if (shouldBridgeCollapse(plat.hitsTaken, plat.maxHits)) {
+      this.collapseBridgePlatform(plat);
+    }
+  };
+
+  private collapseBridgePlatform(plat: PlatformEntity): void {
+    if (plat.collapsed) return;
+    plat.collapsed = true;
+    this.physics.removeBody(plat.body);
+    this.collisions.wakeAll(this.getCollisionContext());
+    soundEngine.playImpact('wood', 0.95);
+    this.particles.spawnBurst(plat.x, plat.topY + plat.h * 0.5, '#d97706', 14, 'shard', 5.6);
+    this.particles.spawnRing(plat.x, plat.topY + plat.h * 0.5, 10, 68, 0.78, '#fde68a', {
+      lineWidth: 5,
+      growSpeed: 12,
+    });
+    this.addShake(6.5);
+    this.addPopupScore(400, plat.x, plat.topY - 26, 'BRIDGE COLLAPSED!', '#fbbf24', 1.15);
+  }
+
+  private triggerSwitchCascade(switchId: string): void {
+    const chain = resolveSwitchChain(this.switches, switchId);
+    if (chain.length === 0) return;
+
+    for (const def of chain) {
+      const entity = this.switches.find((s) => s.id === def.id);
+      if (!entity || entity.triggered) continue;
+      entity.triggered = true;
+      entity.flashTimer = 0.5;
+      soundEngine.playImpact('stone', 0.85);
+      this.particles.spawnRing(entity.x, entity.y, 8, 56, 0.85, '#facc15', {
+        lineWidth: 5,
+        growSpeed: 15,
+      });
+
+      if (entity.action === 'collapse' && entity.targetPlatformId) {
+        const target = this.platforms.find((p) => p.id === entity.targetPlatformId);
+        if (target && !target.collapsed) {
+          this.collapseBridgePlatform(target);
+        }
+      } else if (entity.action === 'detonate') {
+        const tx = entity.targetX ?? entity.x;
+        const ty = entity.targetY ?? entity.y;
+        const radius = entity.blastRadius ?? 138;
+        this.collisions.triggerExplosion(tx, ty, radius, 0.048, true, this.getCollisionContext());
+        this.addPopupScore(500, entity.x, entity.y - 34, 'CHAIN TRIGGERED!', '#fb923c', 1.18);
+      } else if (entity.action === 'chain') {
+        if (entity.targetPlatformId) {
+          const target = this.platforms.find((p) => p.id === entity.targetPlatformId);
+          if (target && !target.collapsed) {
+            this.collapseBridgePlatform(target);
+          }
+        }
+        this.addPopupScore(250, entity.x, entity.y - 32, 'LINK ACTIVATED!', '#facc15', 1.08);
+      }
+    }
+  }
+
   private clearLevel(): void {
     for (const plat of this.platforms) {
       this.physics.removeBody(plat.body);
@@ -451,6 +635,8 @@ export class FeatherFling2DEngine {
     }
 
     this.platforms = [];
+    this.zones = [];
+    this.switches = [];
     this.obstacles = [];
     this.blocks = [];
     this.pigs = [];
@@ -476,17 +662,30 @@ export class FeatherFling2DEngine {
     challengeType: ChallengeType = 'classic',
   ): void {
     this.clearLevel();
+    this.playMode = 'campaign';
+    this.activeMutator = null;
+    this.activeBossDef = null;
+    this.bossEntity = null;
+    this.bossPhase = 1;
+    this.bossAttackTimer = 0;
+    this.dailyDateKey = '';
+    this.endlessWave = 0;
+    this.endlessWaveBonus = 0;
     const def = this.state.loadLevelState(levelId, targetPhase);
     this.selectedCosmetic = loadSaveData().selectedCosmetic;
-    this.challengeMode = challengeMode;
-    this.challengeType = challengeMode ? challengeType : 'classic';
-    this.challengeElapsedSec = 0;
-    this.challengeObjectiveMet = undefined;
-    this.challengeFailedReason = '';
+    this.challenge.reset(challengeMode, challengeType);
+    const maxBirds = this.challenge.getBirdLimit(def);
+    this.applyLevelEntities(def, maxBirds, customBirds);
+  }
+
+  private applyLevelEntities(
+    def: LevelDef,
+    maxBirds: number,
+    customBirds?: BirdType[] | null,
+  ): void {
     this.shotBirdType = null;
     this.shotMasteryFlushed = true;
-    const challenge = getChallengeByType(def, this.challengeType);
-    const maxBirds = challengeMode ? challenge.birdLimit : def.birds.length;
+    this.physics.setGravity(0, this.activeMutator?.gravityScale ?? 1.0, WORLD_2D.GRAVITY_SCALE);
     soundEngine.setTheme(def.theme);
     if (customBirds && customBirds.length > 0) {
       const sanitized = dedupeBirdSquad(customBirds, maxBirds);
@@ -507,12 +706,42 @@ export class FeatherFling2DEngine {
     this.peakCombo = 0;
     this.currentWindX = def.wind?.forceX ?? 0;
     this.shotFeedback = '';
+    this.runElapsedSec = 0;
+    this.runShotsRecorded = [];
+    this.currentShotSamples = [];
+    this.currentShotElapsedSec = 0;
+    this.currentShotSampleTimer = 0;
+    this.currentShotFinalized = true;
+    this.replayPlaying = false;
+    this.replayShotIndex = 0;
+    this.replayTimerSec = 0;
+    this.lastLeaderboardRank = undefined;
+    this.isNewSpeedrunBest = false;
+    const scopeKey = this.getCurrentScopeKey(def.id);
+    const savedData = loadSaveData();
+    this.selectedCosmetic = savedData.selectedCosmetic;
+    this.loadout = sanitizeLoadout(savedData.customization);
+    this.bestRunReplay = getBestRunReplay(scopeKey);
+    this.bestRunTimeSec =
+      this.playMode === 'campaign'
+        ? savedData.speedrun?.fastestByLevel[def.id]
+        : savedData.speedrun?.bestTimeSec;
     this.resetAim();
 
     if (def.platforms) {
       for (const pl of def.platforms) {
         this.spawnPlatform(pl);
       }
+    }
+    if (def.zones) {
+      this.zones = def.zones.map((z) => ({ ...z }));
+    }
+    if (def.switches) {
+      this.switches = def.switches.map((sw) => ({
+        ...sw,
+        triggered: false,
+        flashTimer: 0,
+      }));
     }
     if (def.obstacles) {
       for (const ob of def.obstacles) {
@@ -541,6 +770,9 @@ export class FeatherFling2DEngine {
       curTopY: pl.topY,
       detached: false,
       detachTimer: 0,
+      collapsed: false,
+      hitsTaken: 0,
+      angle: pl.initialAngle ?? 0,
     });
   }
 
@@ -561,6 +793,9 @@ export class FeatherFling2DEngine {
     const maxHp = computeBlockMaxHp(material, w, h);
 
     const body = this.physics.createBlockBody(x, y, w, h, material, angle);
+    if (this.activeMutator && this.activeMutator.blockRestitutionMult !== 1) {
+      body.restitution = Math.min(0.95, body.restitution * this.activeMutator.blockRestitutionMult);
+    }
     const entity: BlockEntity = {
       id: this.nextEntityId++,
       material,
@@ -580,18 +815,28 @@ export class FeatherFling2DEngine {
 
   private spawnPig(x: number, y: number, type: PigType): void {
     const stats = PIG_STATS[type];
+    const isBossKing = Boolean(this.activeBossDef && type === 'king' && !this.bossEntity);
+    const hp = isBossKing && this.activeBossDef
+      ? this.activeBossDef.maxHp
+      : Math.round(stats.hp * (this.activeMutator?.pigHpMult ?? 1));
     const body = this.physics.createPigBody(x, y, type);
+    if (this.activeMutator && this.activeMutator.blockRestitutionMult !== 1) {
+      body.restitution = Math.min(0.9, body.restitution * this.activeMutator.blockRestitutionMult);
+    }
     const entity: PigEntity = {
       id: this.nextEntityId++,
       type,
       body,
-      hp: stats.hp,
-      maxHp: stats.hp,
+      hp,
+      maxHp: hp,
       flashTimer: 0,
       destroyed: false,
       blinkTimer: 1.5 + Math.random() * 2.5,
       blinkDuration: 0,
     };
+    if (isBossKing) {
+      this.bossEntity = entity;
+    }
     this.pigs.push(entity);
     this.bodyToPig.set(body.id, entity);
   }
@@ -632,20 +877,139 @@ export class FeatherFling2DEngine {
     soundEngine.startMusic();
   }
 
+  public startDailyChallenge(dateKey: string = getLocalDateKey()): void {
+    soundEngine.unlock();
+    this.clearLevel();
+    const spec = getDailyChallengeSpec(dateKey);
+    const save = loadSaveData();
+    this.playMode = 'daily';
+    this.activeMutator = getMutator(spec.mutatorId);
+    this.dailyDateKey = spec.dateKey;
+    this.dailyStreak = save.daily?.streak ?? 0;
+    this.endlessWave = 0;
+    this.endlessWaveBonus = 0;
+    this.selectedCosmetic = save.selectedCosmetic;
+    const prevBest = save.daily?.bestScoreByDate[spec.dateKey] ?? 0;
+    this.state.loadCustomLevelState(spec.levelDef, 'aiming', prevBest);
+    this.challenge.reset(true, spec.challengeType);
+    this.applyLevelEntities(spec.levelDef, spec.birds.length, spec.birds);
+    soundEngine.startMusic();
+  }
+
+  public startWeeklyChallenge(weekKey: string = getLocalWeekKey()): void {
+    soundEngine.unlock();
+    this.clearLevel();
+    const spec = getWeeklyChallengeSpec(weekKey);
+    const save = loadSaveData();
+    this.playMode = 'weekly';
+    this.activeMutator = getMutator(spec.mutatorId);
+    this.dailyDateKey = '';
+    this.weeklyWeekKey = spec.weekKey;
+    this.endlessWave = 0;
+    this.endlessWaveBonus = 0;
+    this.selectedCosmetic = save.selectedCosmetic;
+    this.loadout = sanitizeLoadout(save.customization);
+    const prevBest = save.weekly?.bestScoreByWeek[spec.weekKey] ?? 0;
+    this.state.loadCustomLevelState(spec.levelDef, 'aiming', prevBest);
+    this.challenge.reset(true, spec.challengeType);
+    this.applyLevelEntities(spec.levelDef, spec.birds.length, spec.birds);
+    soundEngine.startMusic();
+  }
+
+  public startEndlessSiege(wave = 1, runSeed?: number): void {
+    soundEngine.unlock();
+    this.clearLevel();
+    if (runSeed !== undefined) {
+      this.endlessSeed = runSeed;
+    } else if (wave === 1) {
+      this.endlessSeed = Math.floor(Date.now() % 100000);
+    }
+    const spec = generateEndlessWave(wave, this.endlessSeed);
+    const save = loadSaveData();
+    this.playMode = 'endless';
+    this.activeMutator = spec.mutator;
+    this.dailyDateKey = '';
+    this.endlessWave = spec.wave;
+    this.endlessBestWave = save.endless?.bestWave ?? 0;
+    this.endlessWaveBonus = spec.waveBonus;
+    if (wave === 1) {
+      this.endlessCumulativeScore = 0;
+    }
+    this.selectedCosmetic = save.selectedCosmetic;
+    this.state.loadCustomLevelState(spec.levelDef, 'aiming', save.endless?.bestScore ?? 0);
+    this.challenge.reset(false, 'classic');
+    this.applyLevelEntities(spec.levelDef, spec.levelDef.birds.length, null);
+    soundEngine.startMusic();
+  }
+
+  public startBossBattle(theme: 'meadow' | 'canyon' | 'alpine'): void {
+    soundEngine.unlock();
+    this.clearLevel();
+    const boss = getBossByTheme(theme);
+    const save = loadSaveData();
+    this.playMode = 'boss';
+    this.activeMutator = null;
+    this.activeBossDef = boss;
+    this.bossEntity = null;
+    this.bossPhase = 1;
+    this.bossAttackTimer = 0;
+    this.dailyDateKey = '';
+    this.endlessWave = 0;
+    this.endlessWaveBonus = 0;
+    this.selectedCosmetic = save.selectedCosmetic;
+    const prevBest = save.bosses?.[theme]?.bestScore ?? 0;
+    this.state.loadCustomLevelState(boss.levelDef, 'aiming', prevBest);
+    this.challenge.reset(false, 'classic');
+    this.applyLevelEntities(boss.levelDef, boss.levelDef.birds.length, null);
+    soundEngine.startMusic();
+  }
+
   public restartLevel(): void {
     soundEngine.unlock();
+    if (this.playMode === 'boss' && this.activeBossDef) {
+      this.startBossBattle(this.activeBossDef.theme);
+      return;
+    }
+    if (this.playMode === 'daily') {
+      this.startDailyChallenge(this.dailyDateKey || getLocalDateKey());
+      return;
+    }
+    if (this.playMode === 'weekly') {
+      this.startWeeklyChallenge(this.weeklyWeekKey || getLocalWeekKey());
+      return;
+    }
+    if (this.playMode === 'endless') {
+      this.startEndlessSiege(Math.max(1, this.endlessWave), this.endlessSeed);
+      return;
+    }
     this.loadLevel(
       this.state.level.id,
       'aiming',
       this.activeSquadOverride,
-      this.challengeMode,
-      this.challengeType,
+      this.challenge.mode,
+      this.challenge.type,
     );
     soundEngine.startMusic();
   }
 
   public nextLevel(): void {
     soundEngine.unlock();
+    if (this.playMode === 'boss' && this.activeBossDef) {
+      this.startBossBattle(this.activeBossDef.theme);
+      return;
+    }
+    if (this.playMode === 'endless') {
+      this.startEndlessSiege(Math.max(1, this.endlessWave) + 1, this.endlessSeed);
+      return;
+    }
+    if (this.playMode === 'daily') {
+      this.startDailyChallenge(this.dailyDateKey || getLocalDateKey());
+      return;
+    }
+    if (this.playMode === 'weekly') {
+      this.startWeeklyChallenge(this.weeklyWeekKey || getLocalWeekKey());
+      return;
+    }
     this.loadLevel(this.state.getNextLevelId(), 'intro', null, false, 'classic');
     soundEngine.startMusic();
   }
@@ -673,6 +1037,55 @@ export class FeatherFling2DEngine {
     return this.precisionAim;
   }
 
+  public toggleBestGhost(): boolean {
+    this.ghostEnabled = !this.ghostEnabled;
+    this.pushHud(true);
+    return this.ghostEnabled;
+  }
+
+  public startShotReplay(): boolean {
+    const shots = this.getReplaySourceShots();
+    if (shots.length === 0) return false;
+    this.replayPlaying = true;
+    this.replayShotIndex = 0;
+    this.replayTimerSec = 0;
+    this.pushHud(true);
+    return true;
+  }
+
+  private getCurrentScopeKey(levelId = this.state.level.id): string {
+    return computeLeaderboardScopeKey(this.playMode, levelId, {
+      dailyDateKey: this.dailyDateKey,
+      weeklyWeekKey: this.weeklyWeekKey,
+      bossTheme: this.activeBossDef?.theme,
+      endlessWave: this.endlessWave,
+    });
+  }
+
+  private getReplaySourceShots(): ShotReplayDef[] {
+    if (this.runShotsRecorded.length > 0) return this.runShotsRecorded;
+    if (this.bestRunReplay && this.bestRunReplay.shots.length > 0) return this.bestRunReplay.shots;
+    return [];
+  }
+
+  private finalizeCurrentShotReplay(): void {
+    if (this.currentShotFinalized || !this.shotBirdType) return;
+    this.currentShotFinalized = true;
+    if (this.currentShotSamples.length < 2) return;
+    this.runShotsRecorded.push({
+      bird: this.shotBirdType,
+      shotIndex: this.runShotsRecorded.length,
+      points: downsampleShotPoints(this.currentShotSamples, 36),
+      scoreDelta: Math.max(0, this.state.score - this.shotScoreStart),
+      hitPig: this.currentShotHitPig,
+      hitTnt: this.currentShotHitTnt,
+      powerPct: this.currentShotPowerPct,
+      angleDeg: this.currentShotAngleDeg,
+      durationSec: Math.round(this.currentShotElapsedSec * 100) / 100,
+    });
+    this.currentShotSamples = [];
+  }
+
   private launchBird(): void {
     if (!this.loadedBirdType) return;
     const pull = Math.hypot(
@@ -696,6 +1109,9 @@ export class FeatherFling2DEngine {
       this.input.launchVy,
       type,
     );
+    if (this.activeMutator && this.activeMutator.birdRestitutionMult !== 1) {
+      body.restitution = Math.min(0.95, body.restitution * this.activeMutator.birdRestitutionMult);
+    }
 
     this.activeBird = {
       type,
@@ -723,6 +1139,13 @@ export class FeatherFling2DEngine {
     this.shotBlastsStart = this.blastsTriggered;
     this.shotScoreStart = this.state.score;
     this.shotMasteryFlushed = false;
+    this.currentShotSamples = [{ x: this.input.pouchX, y: this.input.pouchY, t: 0 }];
+    this.currentShotElapsedSec = 0;
+    this.currentShotSampleTimer = 0;
+    this.currentShotPowerPct = this.input.powerPct;
+    this.currentShotAngleDeg = this.input.pitchDeg;
+    this.currentShotFinalized = false;
+    this.replayPlaying = false;
     this.currentShotMaxX = this.input.pouchX;
     this.predictedTarget = 'none';
     this.abilityFeedbackTimer = 0;
@@ -735,16 +1158,25 @@ export class FeatherFling2DEngine {
     soundEngine.playSlingSnap(powerRatio);
     soundEngine.playLaunch(powerRatio, type);
     if (powerRatio >= 0.4) {
+      const launchFx =
+        LAUNCH_EFFECTS.find((f) => f.id === this.loadout.launchEffect) ?? LAUNCH_EFFECTS[0];
       this.particles.spawnRing(
         WORLD_2D.SLING_X,
         WORLD_2D.POUCH_Y,
         10,
         46 + powerRatio * 28,
-        0.52,
-        'rgba(255, 255, 255, 0.85)',
-        { lineWidth: 3.5, growSpeed: 18 },
+        0.58,
+        launchFx.ringColor,
+        { lineWidth: 4, growSpeed: 18 },
       );
-      this.particles.spawnBurst(WORLD_2D.SLING_X, WORLD_2D.POUCH_Y, '#fef3c7', 4, 'dust', 3.4);
+      this.particles.spawnBurst(
+        WORLD_2D.SLING_X,
+        WORLD_2D.POUCH_Y,
+        launchFx.burstColor,
+        6,
+        'dust',
+        3.8,
+      );
     }
     this.abilities.spawnLaunchFX(
       type,
@@ -771,10 +1203,7 @@ export class FeatherFling2DEngine {
   }
 
   private getActiveAbilityLimit(): number | undefined {
-    if (this.challengeMode) {
-      return getChallengeByType(this.state.level, this.challengeType).abilityLimit;
-    }
-    return this.state.level.abilityLimit;
+    return this.challenge.getAbilityLimit(this.state.level);
   }
 
   private flushShotMastery(): void {
@@ -1062,6 +1491,14 @@ export class FeatherFling2DEngine {
               }
             }
           }
+        } else if (pl.kind === 'rotating' && !pl.collapsed && (pl.angularSpeed ?? 0) !== 0) {
+          const nextAngle = advanceRotatingAngle(
+            pl.angle ?? pl.initialAngle ?? 0,
+            pl.angularSpeed ?? 0,
+            fixedSec,
+          );
+          pl.angle = nextAngle;
+          this.physics.setBodyAngle(pl.body, nextAngle);
         }
       }
 
@@ -1077,7 +1514,98 @@ export class FeatherFling2DEngine {
         }
       }
 
+      // Apply localized wind tunnel & gravity zone forces
+      if (this.zones.length > 0) {
+        const gScale = WORLD_2D.GRAVITY_SCALE * (this.activeMutator?.gravityScale ?? 1.0);
+        if (this.activeBird && this.activeBird.visible && this.state.phase === 'launched') {
+          const zf = computeZoneForces(
+            this.activeBird.body.position.x,
+            this.activeBird.body.position.y,
+            this.activeBird.body.mass,
+            this.zones,
+            gScale,
+          );
+          if (zf.inZone) {
+            this.physics.applyForce(this.activeBird.body, zf.fx, zf.fy);
+          }
+        }
+        for (let i = 0; i < this.extraBirds.length; i++) {
+          const eb = this.extraBirds[i];
+          if (!eb.visible) continue;
+          const zf = computeZoneForces(eb.body.position.x, eb.body.position.y, eb.body.mass, this.zones, gScale);
+          if (zf.inZone) {
+            this.physics.applyForce(eb.body, zf.fx, zf.fy);
+          }
+        }
+        for (let i = 0; i < this.blocks.length; i++) {
+          const blk = this.blocks[i];
+          if (blk.destroyed || blk.body.isSleeping) continue;
+          const zf = computeZoneForces(blk.body.position.x, blk.body.position.y, blk.body.mass, this.zones, gScale);
+          if (zf.inZone) {
+            this.physics.applyForce(blk.body, zf.fx, zf.fy);
+          }
+        }
+      }
+
       this.physics.step(WORLD_2D.STEP_MS);
+
+      // Check pressure switches against airborne birds and moving debris
+      if (this.switches.length > 0) {
+        for (let sIdx = 0; sIdx < this.switches.length; sIdx++) {
+          const sw = this.switches[sIdx];
+          if (sw.triggered) continue;
+          let hit = false;
+          if (this.activeBird && this.activeBird.visible && this.state.phase === 'launched') {
+            if (
+              isSwitchTriggeredByBody(
+                sw,
+                this.activeBird.body.position.x,
+                this.activeBird.body.position.y,
+                BIRD_META[this.activeBird.type].radius,
+              )
+            ) {
+              hit = true;
+            }
+          }
+          if (!hit) {
+            for (let eIdx = 0; eIdx < this.extraBirds.length; eIdx++) {
+              const eb = this.extraBirds[eIdx];
+              if (!eb.visible) continue;
+              if (
+                isSwitchTriggeredByBody(
+                  sw,
+                  eb.body.position.x,
+                  eb.body.position.y,
+                  eb.isEgg ? 14 : BIRD_META[eb.type].radius,
+                )
+              ) {
+                hit = true;
+                break;
+              }
+            }
+          }
+          if (!hit) {
+            for (let bIdx = 0; bIdx < this.blocks.length; bIdx++) {
+              const blk = this.blocks[bIdx];
+              if (blk.destroyed || blk.body.speed < 1.2) continue;
+              if (
+                isSwitchTriggeredByBody(
+                  sw,
+                  blk.body.position.x,
+                  blk.body.position.y,
+                  Math.max(blk.w, blk.h) * 0.4,
+                )
+              ) {
+                hit = true;
+                break;
+              }
+            }
+          }
+          if (hit) {
+            this.triggerSwitchCascade(sw.id);
+          }
+        }
+      }
       this.collisions.flush(this.getCollisionContext());
       const comboNow = this.collisions.getComboCount();
       if (comboNow > this.peakCombo) {
@@ -1162,9 +1690,52 @@ export class FeatherFling2DEngine {
       this.abilityFeedbackTimer = Math.max(0, this.abilityFeedbackTimer - rawDt);
     }
 
+    // Track total clear time for speedrun statistics during active play
+    if (
+      this.state.phase === 'aiming' ||
+      this.state.phase === 'launched' ||
+      this.state.phase === 'settling'
+    ) {
+      this.runElapsedSec += rawDt;
+    }
+
+    // Advance animated shot replay playback when triggered
+    if (this.replayPlaying) {
+      const replayShots = this.getReplaySourceShots();
+      const activeShot = replayShots[this.replayShotIndex];
+      if (!activeShot) {
+        this.replayPlaying = false;
+        this.pushHud(true);
+      } else {
+        this.replayTimerSec += rawDt;
+        const shotDuration = Math.max(0.4, activeShot.durationSec);
+        if (this.replayTimerSec > shotDuration + 0.3) {
+          this.replayTimerSec = 0;
+          if (this.replayShotIndex + 1 < replayShots.length) {
+            this.replayShotIndex += 1;
+          } else {
+            this.replayPlaying = false;
+            this.pushHud(true);
+          }
+        }
+      }
+    }
+
     // Airborne animation timers, styled trail & special ability updates
     if (this.activeBird && this.activeBird.visible) {
       const b = this.activeBird;
+      if (!this.currentShotFinalized) {
+        this.currentShotElapsedSec += simDt;
+        this.currentShotSampleTimer += simDt;
+        if (this.currentShotSampleTimer >= 0.08 && this.currentShotSamples.length < 96) {
+          this.currentShotSampleTimer = 0;
+          this.currentShotSamples.push({
+            x: b.body.position.x,
+            y: b.body.position.y,
+            t: this.currentShotElapsedSec,
+          });
+        }
+      }
       if ((b.launchAnimTimer ?? 0) > 0) {
         b.launchAnimTimer = Math.max(0, (b.launchAnimTimer ?? 0) - rawDt);
       }
@@ -1223,29 +1794,57 @@ export class FeatherFling2DEngine {
 
     this.particles.update(simDt, rawDt, this.worldToScreenX, this.worldToScreenY);
 
-    // Track active Time Trial challenge clock
+    // Track active Time Trial challenge clock via ChallengeController
+    const timerResult = this.challenge.tickTimeTrial(
+      this.state.level,
+      this.state.phase,
+      rawDt,
+      this.countAlivePigs(),
+    );
+    if (timerResult.expired) {
+      this.flushShotMastery();
+      if (timerResult.shouldRecordFailure) {
+        saveCampaignOrChallengeResult(
+          this.state.level.id,
+          0,
+          0,
+          false,
+          {},
+          {
+            type: this.challenge.type,
+            completed: false,
+            failed: true,
+            metricValue: timerResult.limitSec,
+          },
+        );
+      }
+      this.saveLastShotGhost();
+      this.evaluateShotFeedback(this.activeBird?.type ?? null);
+      this.state.markFailed();
+      soundEngine.playFail();
+      soundEngine.playPigLaugh();
+      this.pushHud(true);
+      return;
+    }
+
+    // Active Biome Boss periodic attack pattern
     if (
-      this.challengeMode &&
-      this.challengeType === 'time_trial' &&
+      this.playMode === 'boss' &&
+      this.activeBossDef &&
+      this.bossEntity &&
+      !this.bossEntity.destroyed &&
       (this.state.phase === 'aiming' ||
         this.state.phase === 'launched' ||
         this.state.phase === 'settling')
     ) {
-      const challengeDef = getChallengeByType(this.state.level, 'time_trial');
-      const limitSec = challengeDef.timeLimitSec ?? 45;
-      this.challengeElapsedSec += rawDt;
-      if (this.challengeElapsedSec >= limitSec && this.countAlivePigs() > 0) {
-        this.challengeElapsedSec = limitSec;
-        this.challengeObjectiveMet = false;
-        this.challengeFailedReason = `Time limit expired (${limitSec}s)`;
-        this.flushShotMastery();
-        this.saveLastShotGhost();
-        this.evaluateShotFeedback(this.activeBird?.type ?? null);
-        this.state.markFailed();
-        soundEngine.playFail();
-        soundEngine.playPigLaugh();
-        this.pushHud(true);
-        return;
+      const interval =
+        this.bossPhase === 3
+          ? this.activeBossDef.attackIntervalSec * 0.72
+          : this.activeBossDef.attackIntervalSec;
+      this.bossAttackTimer += rawDt;
+      if (this.bossAttackTimer >= interval) {
+        this.bossAttackTimer = 0;
+        this.triggerBossAttack(this.activeBossDef, this.bossEntity);
       }
     }
 
@@ -1314,6 +1913,13 @@ export class FeatherFling2DEngine {
         this.flushShotMastery();
         this.saveLastShotGhost();
         this.evaluateShotFeedback(this.activeBird?.type ?? null);
+        if (this.playMode === 'boss' && this.activeBossDef) {
+          recordBossResult(this.activeBossDef.theme, {
+            defeated: false,
+            score: this.state.score,
+            birdsUsed: this.birdsUsed,
+          });
+        }
         this.state.markFailed();
         this.particles.spawnBurst(WORLD_2D.SLING_X, WORLD_2D.POUCH_Y - 20, '#94a3b8', 10, 'circle', 3.2);
         soundEngine.playFail();
@@ -1324,6 +1930,7 @@ export class FeatherFling2DEngine {
   }
 
   private saveLastShotGhost(): void {
+    this.finalizeCurrentShotReplay();
     const dots = this.particles.trailDots;
     if (dots.length < 2) return;
     const saved: Array<{ x: number; y: number }> = [];
@@ -1433,40 +2040,120 @@ export class FeatherFling2DEngine {
     const bonusStatus = this.evaluateBonusObjective(bonusBirds);
     const bonusComplete = Boolean(bonusStatus?.achieved);
     const bonusReward = bonusComplete ? (bonusStatus?.reward ?? 0) : 0;
-    const challenge = getChallengeByType(this.state.level, this.challengeType);
-    const challengeReward = this.challengeMode ? challenge.reward : 0;
+    const challengeReward = this.challenge.getReward(this.state.level);
     const destructionPct =
       this.blocks.length > 0
         ? Math.min(100, Math.round((this.countDestroyedBlocks() / this.blocks.length) * 100))
         : 0;
     const accuracyPct = this.birdsUsed > 0 ? this.getAccuracyPct() : undefined;
-    const result = this.state.finishVictory(
-      bonusBirds,
-      bonusComplete,
-      bonusReward,
-      destructionPct,
-      this.birdsUsed,
-      {
-        ...(accuracyPct !== undefined ? { accuracyPct } : {}),
-        challengeMode: this.challengeMode,
-        challengeType: this.challengeType,
-        challengeReward,
-        abilitiesUsed: this.abilitiesUsed,
-        challengeElapsedSec: this.challengeElapsedSec,
-      },
-    );
-    if (result.alreadyVictory) return;
 
-    this.challengeObjectiveMet = result.challengeObjectiveMet;
-    this.challengeFailedReason = result.challengeFailedReason ?? '';
-    if (result.newlyUnlockedAchievements.length > 0 && this.onAchievementsUnlocked) {
-      this.onAchievementsUnlocked(result.newlyUnlockedAchievements);
+    let starsEarned = 0;
+    if (
+      this.playMode === 'daily' ||
+      this.playMode === 'weekly' ||
+      this.playMode === 'endless' ||
+      this.playMode === 'boss'
+    ) {
+      if (this.state.phase === 'victory') return;
+      this.state.phase = 'victory';
+      this.state.bonusBirds = bonusBirds;
+      this.state.score += bonusBirds * 3500;
+      if (this.playMode === 'boss' && this.activeBossDef) {
+        this.state.score += this.activeBossDef.rewardScore;
+        const saved = recordBossResult(this.activeBossDef.theme, {
+          defeated: true,
+          score: this.state.score,
+          birdsUsed: this.birdsUsed,
+        });
+        const best = saved.bosses?.[this.activeBossDef.theme]?.bestScore ?? this.state.score;
+        this.state.isNewBest = this.state.score >= best && this.state.previousBest < best;
+        this.state.bestScore = best;
+      } else if (this.playMode === 'endless') {
+        this.state.score += this.endlessWaveBonus;
+        this.endlessCumulativeScore += this.state.score;
+        const saved = recordEndlessWaveResult(this.endlessWave, this.endlessCumulativeScore);
+        this.endlessBestWave = saved.endless?.bestWave ?? this.endlessWave;
+        this.state.bestScore = saved.endless?.bestScore ?? this.endlessCumulativeScore;
+        this.state.isNewBest = this.endlessCumulativeScore >= this.state.bestScore && this.state.score > 0;
+      } else if (this.playMode === 'weekly') {
+        this.state.score += challengeReward;
+        const saved = recordWeeklyChallengeResult(this.weeklyWeekKey, this.state.score, true);
+        const weekBest = saved.weekly?.bestScoreByWeek[this.weeklyWeekKey] ?? this.state.score;
+        this.state.isNewBest = this.state.score >= weekBest && this.state.previousBest < weekBest;
+        this.state.bestScore = weekBest;
+        this.challenge.setOutcome(true, '');
+      } else {
+        this.state.score += challengeReward;
+        const saved = recordDailyChallengeResult(this.dailyDateKey, this.state.score, true);
+        this.dailyStreak = saved.daily?.streak ?? 1;
+        const dateBest = saved.daily?.bestScoreByDate[this.dailyDateKey] ?? this.state.score;
+        this.state.isNewBest = this.state.score >= dateBest && this.state.previousBest < dateBest;
+        this.state.bestScore = dateBest;
+        this.challenge.setOutcome(true, '');
+      }
+      const [t1, t2, t3] = this.state.level.starThresholds;
+      starsEarned =
+        this.state.score >= t3 ? 3 : this.state.score >= t2 ? 2 : this.state.score >= t1 ? 1 : 0;
+      this.state.starsEarned = starsEarned;
+      this.state.lastRank = computeLevelRank(
+        starsEarned,
+        false,
+        destructionPct,
+        accuracyPct ?? 0,
+      );
+    } else {
+      const result = this.state.finishVictory(
+        bonusBirds,
+        bonusComplete,
+        bonusReward,
+        destructionPct,
+        this.birdsUsed,
+        {
+          ...(accuracyPct !== undefined ? { accuracyPct } : {}),
+          challengeMode: this.challenge.mode,
+          challengeType: this.challenge.type,
+          challengeReward,
+          abilitiesUsed: this.abilitiesUsed,
+          challengeElapsedSec: this.challenge.elapsedSec,
+        },
+      );
+      if (result.alreadyVictory) return;
+
+      starsEarned = result.starsEarned;
+      this.challenge.setOutcome(result.challengeObjectiveMet, result.challengeFailedReason ?? '');
+      if (result.newlyUnlockedAchievements.length > 0 && this.onAchievementsUnlocked) {
+        this.onAchievementsUnlocked(result.newlyUnlockedAchievements);
+      }
     }
+
+    // Finalize the winning shot & persist best-run ghost, speedrun PB, and leaderboard entry
+    this.finalizeCurrentShotReplay();
+    const scopeKey = this.getCurrentScopeKey();
+    const replayPayload: RunReplayDef = {
+      levelId: this.state.level.id,
+      mode: this.playMode,
+      scopeKey,
+      score: this.state.score,
+      durationSec: Math.max(0.1, Math.round(this.runElapsedSec * 100) / 100),
+      birdsUsed: this.birdsUsed,
+      accuracyPct: accuracyPct ?? 0,
+      destructionPct,
+      rank: this.state.lastRank,
+      recordedAt: Date.now(),
+      shots: this.runShotsRecorded.slice(),
+    };
+    const compRes = recordRunReplayAndCompetition(replayPayload, starsEarned);
+    if (compRes.isNewBestReplay) {
+      this.bestRunReplay = replayPayload;
+    }
+    this.isNewSpeedrunBest = compRes.isNewSpeedrunBest;
+    this.bestRunTimeSec = compRes.bestTimeSec;
+    this.lastLeaderboardRank = compRes.scopeRank;
 
     // Celebratory particle burst + golden shockwave ring over the cleared fort
     const cx = 1020;
     const cy = 360;
-    if (result.starsEarned >= 1) {
+    if (starsEarned >= 1) {
       this.particles.spawnRing(cx, cy, 16, 175, 0.85, '#fde047', {
         lineWidth: 8,
         fillColor: 'rgba(250, 204, 21, 0.14)',
@@ -1480,7 +2167,7 @@ export class FeatherFling2DEngine {
       this.particles.spawnBurst(cx, cy, '#e2e8f0', 14, 'circle', 5.2);
     }
 
-    soundEngine.playVictory(result.starsEarned);
+    soundEngine.playVictory(starsEarned);
     this.pushHud(true);
   }
 
@@ -1499,6 +2186,8 @@ export class FeatherFling2DEngine {
         phase: this.state.phase,
         theme: this.state.level.theme,
         platforms: this.platforms,
+        zones: this.zones,
+        switches: this.switches,
         obstacles: this.obstacles,
         windX: this.currentWindX,
         blocks: this.blocks,
@@ -1515,6 +2204,26 @@ export class FeatherFling2DEngine {
         launchVy: this.input.launchVy,
         powerPct: this.input.powerPct,
         lastShotTrail: this.lastShotTrail,
+        ...(this.ghostEnabled && this.bestRunReplay && this.bestRunReplay.shots.length > 0
+          ? { bestGhostShots: this.bestRunReplay.shots }
+          : {}),
+        ...(this.replayPlaying && this.getReplaySourceShots()[this.replayShotIndex]
+          ? {
+              activeReplay: {
+                shot: this.getReplaySourceShots()[this.replayShotIndex],
+                tSec: this.replayTimerSec,
+              },
+            }
+          : {}),
+        slingshotPalette: (
+          SLINGSHOT_DESIGNS.find((d) => d.id === this.loadout.slingshot) ?? SLINGSHOT_DESIGNS[0]
+        ).palette,
+        skinAura: (() => {
+          const sk = CHARACTER_SKINS.find((s) => s.id === this.loadout.skin);
+          return sk && sk.id !== 'default'
+            ? { haloColor: sk.haloColor, ringColor: sk.ringColor }
+            : undefined;
+        })(),
         precisionAim: this.precisionAim,
         slingRecoil: this.slingRecoil,
         graphicsQuality: this.settings.graphicsQuality,
@@ -1524,9 +2233,141 @@ export class FeatherFling2DEngine {
         reducedMotion: this.settings.reducedMotion,
         impactFlash: this.impactFlash,
         impactFlashColor: this.impactFlashColor,
+        ...(this.activeBossDef && this.bossEntity && !this.bossEntity.destroyed
+          ? {
+              bossOverlay: {
+                pigId: this.bossEntity.id,
+                bodyScale: this.activeBossDef.bodyScale,
+                phase: this.bossPhase,
+                weakPointOffsetX: this.activeBossDef.weakPoint.offsetX,
+                weakPointOffsetY: this.activeBossDef.weakPoint.offsetY,
+                weakPointColor: this.activeBossDef.weakPoint.color,
+                weakPointRadius: this.activeBossDef.weakPoint.hitRadius,
+                attackPct: Math.min(
+                  1,
+                  this.bossAttackTimer /
+                    Math.max(
+                      1,
+                      this.bossPhase === 3
+                        ? this.activeBossDef.attackIntervalSec * 0.72
+                        : this.activeBossDef.attackIntervalSec,
+                    ),
+                ),
+              },
+            }
+          : {}),
       },
       this.particles,
     );
+  }
+
+  private transformBossDamage(
+    pig: PigEntity,
+    dmg: number,
+    sourceKind: 'impact' | 'blast' | 'slam',
+    hitX?: number,
+    hitY?: number,
+  ): number {
+    if (!this.activeBossDef || !this.bossEntity || pig.id !== this.bossEntity.id) {
+      return dmg;
+    }
+    const boss = this.activeBossDef;
+    const isWeak =
+      sourceKind === 'impact' &&
+      hitX !== undefined &&
+      hitY !== undefined &&
+      isWeakPointHit(boss, hitX, hitY, pig.body.position.x, pig.body.position.y, pig.body.angle);
+
+    const hitKind = isWeak ? 'weak_point' : sourceKind === 'blast' ? 'blast' : 'body';
+    const mult = computeBossHitMultiplier(boss, this.bossPhase, hitKind);
+    const out = dmg * mult;
+
+    if (isWeak && out >= 6) {
+      this.addHitStop(0.055);
+      this.addShake(11);
+      this.particles.spawnBurst(hitX, hitY, boss.weakPoint.color, 10, 'star', 6.8);
+      this.addPopupScore(
+        1000,
+        hitX,
+        hitY - 18,
+        `WEAK POINT ×${mult.toFixed(1)}!`,
+        boss.weakPoint.color,
+        1.25,
+      );
+    }
+    return out;
+  }
+
+  private handleBossDamaged(pig: PigEntity): void {
+    if (!this.activeBossDef || !this.bossEntity || pig.id !== this.bossEntity.id) return;
+    if (pig.hp <= 0) return;
+    const boss = this.activeBossDef;
+    const nextPhase = getBossPhaseIndex(pig.hp, pig.maxHp);
+    if (nextPhase > this.bossPhase) {
+      this.bossPhase = nextPhase;
+      const bx = pig.body.position.x;
+      const by = pig.body.position.y;
+      this.addShake(16);
+      this.addImpactFlash(0.32, nextPhase === 3 ? '#fb7185' : '#fde047');
+      this.particles.spawnRing(bx, by, 18, 165, 0.9, nextPhase === 3 ? '#fb7185' : '#fb923c', {
+        lineWidth: 8,
+        growSpeed: 12,
+      });
+      this.addPopupScore(
+        0,
+        bx,
+        by - 48,
+        `PHASE ${nextPhase} · ${boss.phaseLabels[nextPhase - 1].toUpperCase()}`,
+        nextPhase === 3 ? '#fda4af' : '#fde047',
+        1.32,
+      );
+      // Distinct per-biome phase escalation mechanic
+      if (boss.theme === 'meadow') {
+        // Drop a volatile barrel nearby for explosive counterplay
+        this.spawnBlock(bx - 120, Math.max(180, by - 170), 38, 46, 'barrel', 0, 'rect');
+      } else if (boss.theme === 'canyon') {
+        // Drop a fresh TNT payload + seismic shake
+        this.spawnBlock(bx - 110, Math.max(180, by - 190), 48, 48, 'tnt', 0, 'rect');
+      } else if (boss.theme === 'alpine') {
+        // Reverse & amplify blizzard wind + spawn a brittle ice shield in front
+        this.currentWindX = nextPhase === 3 ? 0.00034 : -0.0003;
+        this.spawnBlock(bx - 135, Math.max(180, by - 110), 22, 92, 'glass', 0, 'rect');
+      }
+      this.pushHud(true);
+    }
+  }
+
+  private triggerBossAttack(boss: BossDef, pig: PigEntity): void {
+    const bx = pig.body.position.x;
+    const by = pig.body.position.y;
+    this.particles.spawnRing(bx, by, 20, 195, 0.82, boss.weakPoint.color, {
+      lineWidth: 6,
+      growSpeed: 11,
+    });
+    this.addShake(boss.attackKind === 'seismic_quake' ? 14 : 9);
+    this.addPopupScore(0, bx, by - 54, `${boss.attackLabel.toUpperCase()}!`, '#fef08a', 1.2);
+
+    if (boss.attackKind === 'thorn_pulse') {
+      // Shakes nearby structures and nudges active bird slightly off-course
+      if (this.activeBird && this.state.phase === 'launched') {
+        this.activeBird.body.velocity.y -= 1.2;
+      }
+      this.spawnBlock(bx - 150, Math.max(200, by - 150), 22, 74, 'wood', 0, 'rect');
+    } else if (boss.attackKind === 'seismic_quake') {
+      // Strong tremor lifts loose blocks slightly and shakes the active bird
+      if (this.activeBird && this.state.phase === 'launched') {
+        this.activeBird.body.velocity.y -= 1.8;
+      }
+      for (const blk of this.blocks) {
+        if (!blk.destroyed && blk.body.position.y > 380) {
+          blk.body.velocity.y -= 0.9;
+        }
+      }
+    } else {
+      // Blizzard Gust reverses horizontal wind force across the arena
+      this.currentWindX = this.currentWindX >= 0 ? -0.00032 : 0.00032;
+    }
+    this.pushHud(true);
   }
 
   private birdsQueueEquals(prev: BirdType[]): boolean {
@@ -1546,12 +2387,7 @@ export class FeatherFling2DEngine {
     const activeBird =
       this.state.phase === 'launched' ? (this.activeBird?.type ?? null) : this.loadedBirdType;
     const abilityLimit = this.getActiveAbilityLimit();
-    const challenge = getChallengeByType(this.state.level, this.challengeType);
-    const challengeReward = this.challengeMode ? challenge.reward : 0;
-    const challengeTimeLeftSec =
-      this.challengeMode && this.challengeType === 'time_trial'
-        ? Math.max(0, Math.ceil((challenge.timeLimitSec ?? 45) - this.challengeElapsedSec))
-        : undefined;
+    const challengeHud = this.challenge.toHudFields(this.state.level);
     const accuracyPct = this.getAccuracyPct();
     const abilityLimitReached = abilityLimit !== undefined && this.abilitiesUsed >= abilityLimit;
     const abilityReady =
@@ -1623,13 +2459,30 @@ export class FeatherFling2DEngine {
       prev.accuracyPct === accuracyPct &&
       prev.shotsHit === this.shotsHit &&
       prev.shotsFired === this.birdsUsed &&
-      prev.challengeMode === this.challengeMode &&
-      prev.challengeType === this.challengeType &&
-      prev.challengeReward === challengeReward &&
+      prev.challengeMode === challengeHud.challengeMode &&
+      prev.challengeType === challengeHud.challengeType &&
+      prev.challengeReward === challengeHud.challengeReward &&
       prev.challengeComplete === this.state.challengeComplete &&
-      prev.challengeObjectiveMet === this.challengeObjectiveMet &&
-      prev.challengeFailedReason === this.challengeFailedReason &&
-      prev.challengeTimeLeftSec === challengeTimeLeftSec &&
+      prev.challengeObjectiveMet === challengeHud.challengeObjectiveMet &&
+      prev.challengeFailedReason === challengeHud.challengeFailedReason &&
+      prev.challengeTimeLeftSec === challengeHud.challengeTimeLeftSec &&
+      prev.playMode === this.playMode &&
+      prev.mutatorId === (this.activeMutator?.id ?? null) &&
+      prev.endlessWave === (this.playMode === 'endless' ? this.endlessWave : undefined) &&
+      prev.dailyStreak === (this.playMode === 'daily' ? this.dailyStreak : undefined) &&
+      prev.bossHp === (this.bossEntity ? Math.max(0, Math.round(this.bossEntity.hp)) : undefined) &&
+      prev.bossPhase === (this.playMode === 'boss' ? this.bossPhase : undefined) &&
+      prev.bossAttackPct ===
+        (this.playMode === 'boss' && this.activeBossDef
+          ? Math.round(
+              (this.bossAttackTimer / Math.max(1, this.activeBossDef.attackIntervalSec)) * 20,
+            ) / 20
+          : undefined) &&
+      prev.ghostEnabled === this.ghostEnabled &&
+      prev.replayPlaying === this.replayPlaying &&
+      prev.hasShotReplay === (this.getReplaySourceShots().length > 0) &&
+      prev.hasBestGhost === Boolean(this.bestRunReplay && this.bestRunReplay.shots.length > 0) &&
+      prev.leaderboardRank === this.lastLeaderboardRank &&
       prev.predictedTarget === this.predictedTarget &&
       prev.shotFeedback === this.shotFeedback &&
       prev.precisionAim === this.precisionAim &&
@@ -1717,15 +2570,67 @@ export class FeatherFling2DEngine {
       accuracyPct,
       shotsHit: this.shotsHit,
       shotsFired: this.birdsUsed,
-      challengeMode: this.challengeMode,
-      challengeType: this.challengeType,
-      challengeLabel: challenge.label,
-      challengeTargetLabel: challenge.restrictionText,
-      challengeReward,
+      challengeMode: challengeHud.challengeMode,
+      challengeType: challengeHud.challengeType,
+      challengeLabel: challengeHud.challengeLabel,
+      challengeTargetLabel: challengeHud.challengeTargetLabel,
+      challengeReward: challengeHud.challengeReward,
       challengeComplete: this.state.challengeComplete,
-      challengeObjectiveMet: this.challengeObjectiveMet,
-      challengeFailedReason: this.challengeFailedReason || undefined,
-      challengeTimeLeftSec,
+      challengeObjectiveMet: challengeHud.challengeObjectiveMet,
+      challengeFailedReason: challengeHud.challengeFailedReason,
+      challengeTimeLeftSec: challengeHud.challengeTimeLeftSec,
+      playMode: this.playMode,
+      mutatorId: this.activeMutator?.id ?? null,
+      mutatorLabel: this.activeMutator?.shortLabel,
+      mutatorDescription: this.activeMutator?.description,
+      dailyDateKey: this.playMode === 'daily' ? this.dailyDateKey : undefined,
+      dailyStreak: this.playMode === 'daily' ? this.dailyStreak : undefined,
+      weeklyWeekKey: this.playMode === 'weekly' ? this.weeklyWeekKey : undefined,
+      victoryAnim: this.loadout.victoryAnim,
+      endlessWave: this.playMode === 'endless' ? this.endlessWave : undefined,
+      endlessBestWave: this.playMode === 'endless' ? this.endlessBestWave : undefined,
+      endlessWaveBonus: this.playMode === 'endless' ? this.endlessWaveBonus : undefined,
+      bossTheme: this.playMode === 'boss' ? this.activeBossDef?.theme : undefined,
+      bossName: this.playMode === 'boss' ? this.activeBossDef?.name : undefined,
+      bossTitle: this.playMode === 'boss' ? this.activeBossDef?.title : undefined,
+      bossHp:
+        this.playMode === 'boss' && this.bossEntity
+          ? Math.max(0, Math.round(this.bossEntity.hp))
+          : undefined,
+      bossMaxHp: this.playMode === 'boss' ? this.activeBossDef?.maxHp : undefined,
+      bossPhase: this.playMode === 'boss' ? this.bossPhase : undefined,
+      bossPhaseLabel:
+        this.playMode === 'boss' && this.activeBossDef
+          ? this.activeBossDef.phaseLabels[this.bossPhase - 1]
+          : undefined,
+      bossWeakPointLabel:
+        this.playMode === 'boss' ? this.activeBossDef?.weakPoint.label : undefined,
+      bossAttackLabel: this.playMode === 'boss' ? this.activeBossDef?.attackLabel : undefined,
+      bossAttackPct:
+        this.playMode === 'boss' && this.activeBossDef
+          ? Math.min(
+              1,
+              Math.round(
+                (this.bossAttackTimer /
+                  Math.max(
+                    1,
+                    this.bossPhase === 3
+                      ? this.activeBossDef.attackIntervalSec * 0.72
+                      : this.activeBossDef.attackIntervalSec,
+                  )) *
+                  20,
+              ) / 20,
+            )
+          : undefined,
+      bossRewardScore: this.playMode === 'boss' ? this.activeBossDef?.rewardScore : undefined,
+      runTimeSec: Math.round(this.runElapsedSec * 10) / 10,
+      bestTimeSec: this.bestRunTimeSec,
+      isNewSpeedrunBest: this.isNewSpeedrunBest,
+      hasShotReplay: this.getReplaySourceShots().length > 0,
+      hasBestGhost: Boolean(this.bestRunReplay && this.bestRunReplay.shots.length > 0),
+      ghostEnabled: this.ghostEnabled,
+      replayPlaying: this.replayPlaying,
+      leaderboardRank: this.lastLeaderboardRank,
       predictedTarget: this.predictedTarget,
       shotFeedback: this.shotFeedback,
       abilityState,
@@ -1734,8 +2639,8 @@ export class FeatherFling2DEngine {
       precisionAim: this.precisionAim,
       comboCount,
       difficulty: this.state.level.difficulty,
-      mechanicTag: this.challengeMode ? `Challenge · ${challenge.label}` : this.state.level.mechanicTag,
-      isChallenge: this.challengeMode || this.state.level.isChallenge,
+      mechanicTag: challengeHud.mechanicTag,
+      isChallenge: challengeHud.isChallenge,
       windSpeed,
       bonusObjective,
     };

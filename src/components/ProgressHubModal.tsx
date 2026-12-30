@@ -19,12 +19,23 @@ import {
 } from 'lucide-react';
 import { ACHIEVEMENTS, evaluateAchievements, type AchievementIconKey } from '../game/achievements';
 import { getCampaignSummary } from '../game/campaign';
+import {
+  CHARACTER_SKINS,
+  IMPACT_EFFECTS,
+  LAUNCH_EFFECTS,
+  SLINGSHOT_DESIGNS,
+  VICTORY_ANIMS,
+  getUnlockedCustomization,
+  sanitizeLoadout,
+  type CustomizationLoadout,
+} from '../game/customization';
 import { COSMETIC_REWARDS, getBirdMasterySnapshot } from '../game/mastery';
-import type { SaveDataV2 } from '../game/persistence';
+import { getPersonalRecordsSummary, type SaveDataV2 } from '../game/persistence';
+import { buildLeaderboardExport, formatSpeedrunTime } from '../game/replays';
 import { BIRD_META, BIRD_TYPES, type CosmeticId } from '../game/types';
 import { BirdPortrait } from './CharacterPortraits';
 
-export type ProgressHubTab = 'mastery' | 'achievements' | 'rewards';
+export type ProgressHubTab = 'mastery' | 'achievements' | 'rewards' | 'records';
 
 const ACHIEVEMENT_ICONS: Record<AchievementIconKey, typeof Trophy> = {
   rocket: Rocket,
@@ -45,6 +56,7 @@ interface ProgressHubModalProps {
   saveData: SaveDataV2;
   initialTab?: ProgressHubTab;
   onSelectCosmetic: (id: CosmeticId) => void;
+  onUpdateLoadout?: (patch: Partial<CustomizationLoadout>) => void;
   onClose: () => void;
 }
 
@@ -52,6 +64,7 @@ export function ProgressHubModal({
   saveData,
   initialTab = 'mastery',
   onSelectCosmetic,
+  onUpdateLoadout,
   onClose,
 }: ProgressHubModalProps) {
   const [tab, setTab] = useState<ProgressHubTab>(initialTab);
@@ -109,6 +122,17 @@ export function ProgressHubModal({
   );
   const unlockedAchievementCount = evaluatedAchievements.filter((a) => a.unlocked).length;
   const totalAchievements = ACHIEVEMENTS.length;
+  const recordsSummary = useMemo(() => getPersonalRecordsSummary(saveData), [saveData]);
+  const [copiedJson, setCopiedJson] = useState(false);
+
+  const handleCopyLeaderboard = () => {
+    const payload = JSON.stringify(buildLeaderboardExport(saveData.leaderboard ?? []), null, 2);
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(payload).catch(() => {});
+    }
+    setCopiedJson(true);
+    window.setTimeout(() => setCopiedJson(false), 1800);
+  };
 
   return (
     <div
@@ -200,12 +224,59 @@ export function ProgressHubModal({
               Rewards ({saveData.unlockedCosmetics.length}/{COSMETIC_REWARDS.length})
             </span>
           </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'records'}
+            onClick={() => setTab('records')}
+            className={`flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              tab === 'records'
+                ? 'bg-amber-400 text-slate-950'
+                : 'bg-slate-900 text-slate-200 border border-white/10 hover:bg-slate-800'
+            }`}
+          >
+            <Clock className="h-4 w-4" />
+            <span>Records</span>
+          </button>
         </div>
 
         {/* Scrollable body */}
         <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-5">
           {tab === 'mastery' && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="flex flex-col gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 rounded-2xl border border-white/12 bg-slate-900/80 p-3 text-center">
+                <div>
+                  <div className="text-[11px] font-medium text-slate-400">Bosses</div>
+                  <div className="font-display text-lg font-bold text-rose-300 tabular-nums">
+                    {Object.values(saveData.bosses ?? {}).filter((b) => b?.defeated).length}/3
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] font-medium text-slate-400">Daily Streak</div>
+                  <div className="font-display text-lg font-bold text-amber-300 tabular-nums">
+                    {saveData.daily?.streak ?? 0}d
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] font-medium text-slate-400">Daily Clears</div>
+                  <div className="font-display text-lg font-bold text-white tabular-nums">
+                    {saveData.daily?.totalCompleted ?? 0}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] font-medium text-slate-400">Best Wave</div>
+                  <div className="font-display text-lg font-bold text-sky-300 tabular-nums">
+                    {saveData.endless?.bestWave ?? 0}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] font-medium text-slate-400">Endless High</div>
+                  <div className="font-display text-lg font-bold text-emerald-300 tabular-nums">
+                    {(saveData.endless?.bestScore ?? 0).toLocaleString()}
+                  </div>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {BIRD_TYPES.map((bird) => {
                 const meta = BIRD_META[bird];
                 const stats = saveData.mastery[bird] ?? {
@@ -277,6 +348,7 @@ export function ProgressHubModal({
                   </div>
                 );
               })}
+              </div>
             </div>
           )}
 
@@ -420,6 +492,250 @@ export function ProgressHubModal({
                     </div>
                   );
                 })}
+              </div>
+
+              {/* Extended Customization: Slingshots, Character Skins, Launch/Impact FX & Victory Styles */}
+              {(() => {
+                const bossesDefeated = Object.values(saveData.bosses ?? {}).filter((b) => b?.defeated).length;
+                const unlocks = getUnlockedCustomization(
+                  saveData.unlockedCosmetics,
+                  bossesDefeated,
+                  campaignSummary.totalStars,
+                );
+                const loadout = sanitizeLoadout(saveData.customization);
+                const sections: Array<{
+                  label: string;
+                  items: Array<{ id: string; name: string; swatch: string; unlocked: boolean; active: boolean; req: string; onPick: () => void }>;
+                }> = [
+                  {
+                    label: 'Slingshot Designs',
+                    items: SLINGSHOT_DESIGNS.map((d) => ({
+                      id: d.id,
+                      name: d.name,
+                      swatch: d.palette.inner,
+                      unlocked: unlocks.slingshots.includes(d.id),
+                      active: loadout.slingshot === d.id,
+                      req: d.unlockRequirement,
+                      onPick: () => onUpdateLoadout?.({ slingshot: d.id }),
+                    })),
+                  },
+                  {
+                    label: 'Character Skins',
+                    items: CHARACTER_SKINS.map((s) => ({
+                      id: s.id,
+                      name: s.name,
+                      swatch: s.ringColor === 'transparent' ? '#64748b' : s.ringColor,
+                      unlocked: unlocks.skins.includes(s.id),
+                      active: loadout.skin === s.id,
+                      req: s.unlockRequirement,
+                      onPick: () => onUpdateLoadout?.({ skin: s.id }),
+                    })),
+                  },
+                  {
+                    label: 'Launch Effects',
+                    items: LAUNCH_EFFECTS.map((l) => ({
+                      id: l.id,
+                      name: l.name,
+                      swatch: l.burstColor,
+                      unlocked: unlocks.launchEffects.includes(l.id),
+                      active: loadout.launchEffect === l.id,
+                      req: l.unlockRequirement,
+                      onPick: () => onUpdateLoadout?.({ launchEffect: l.id }),
+                    })),
+                  },
+                  {
+                    label: 'Impact Effects',
+                    items: IMPACT_EFFECTS.map((e) => ({
+                      id: e.id,
+                      name: e.name,
+                      swatch: e.color,
+                      unlocked: unlocks.impactEffects.includes(e.id),
+                      active: loadout.impactEffect === e.id,
+                      req: e.unlockRequirement,
+                      onPick: () => onUpdateLoadout?.({ impactEffect: e.id }),
+                    })),
+                  },
+                  {
+                    label: 'Victory Animations',
+                    items: VICTORY_ANIMS.map((v) => ({
+                      id: v.id,
+                      name: v.name,
+                      swatch: v.accentColor,
+                      unlocked: unlocks.victoryAnims.includes(v.id),
+                      active: loadout.victoryAnim === v.id,
+                      req: v.unlockRequirement,
+                      onPick: () => onUpdateLoadout?.({ victoryAnim: v.id }),
+                    })),
+                  },
+                ];
+                return (
+                  <div className="mt-2 flex flex-col gap-3 border-t border-white/10 pt-4">
+                    {sections.map((section) => (
+                      <div key={section.label}>
+                        <div className="mb-1.5 text-xs font-bold text-slate-200">{section.label}</div>
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                          {section.items.map((item) => (
+                            <button
+                              key={item.id}
+                              type="button"
+                              disabled={!item.unlocked || !onUpdateLoadout}
+                              title={item.unlocked ? item.name : item.req}
+                              onClick={item.onPick}
+                              className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-left text-xs font-semibold transition-colors ${
+                                item.active
+                                  ? 'border-amber-300 bg-amber-400/20 text-amber-200'
+                                  : item.unlocked
+                                    ? 'border-white/12 bg-slate-900 text-slate-200 hover:bg-slate-800 cursor-pointer'
+                                    : 'border-white/6 bg-slate-950/60 text-slate-500 cursor-not-allowed'
+                              }`}
+                            >
+                              <span
+                                className="h-3.5 w-3.5 shrink-0 rounded-full border border-white/25"
+                                style={{ backgroundColor: item.swatch }}
+                              />
+                              <span className="truncate">{item.name}</span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                );
+              })()}
+            </div>
+          )}
+
+          {tab === 'records' && (
+            <div className="flex flex-col gap-4">
+              {/* Personal Records & Speedrun Summary */}
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 rounded-2xl border border-white/12 bg-slate-900/85 p-3 text-center tabular-nums">
+                <div>
+                  <div className="text-[11px] text-slate-400">Total Score</div>
+                  <div className="font-display text-lg font-bold text-amber-300">
+                    {recordsSummary.totalCampaignScore.toLocaleString()}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-slate-400">Fastest Clear</div>
+                  <div className="font-display text-lg font-bold text-sky-300">
+                    {recordsSummary.fastestClearSec !== undefined
+                      ? formatSpeedrunTime(recordsSummary.fastestClearSec)
+                      : '—'}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-slate-400">Avg Time</div>
+                  <div className="font-display text-lg font-bold text-white">
+                    {recordsSummary.averageClearSec !== undefined
+                      ? formatSpeedrunTime(recordsSummary.averageClearSec)
+                      : '—'}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-slate-400">Runs Cleared</div>
+                  <div className="font-display text-lg font-bold text-emerald-300">
+                    {recordsSummary.totalClearedRuns}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-slate-400">Best Accuracy</div>
+                  <div className="font-display text-lg font-bold text-white">
+                    {recordsSummary.bestAccuracyPct}%
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-slate-400">Best Wreck</div>
+                  <div className="font-display text-lg font-bold text-orange-300">
+                    {recordsSummary.bestDestructionPct}%
+                  </div>
+                </div>
+              </div>
+
+              {/* Speedrun Fastest Times per Level */}
+              <div className="rounded-2xl border border-white/12 bg-slate-900/80 p-3.5">
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <h3 className="font-display text-base font-bold text-white">
+                    Fastest Level Clears
+                  </h3>
+                  <span className="text-xs text-slate-400">
+                    Saved Ghosts: {Object.keys(saveData.replays ?? {}).length}
+                  </span>
+                </div>
+                {Object.keys(saveData.speedrun?.fastestByLevel ?? {}).length === 0 ? (
+                  <p className="text-xs text-slate-400">
+                    Clear any level to record your speedrun time and save a best-run ghost.
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 tabular-nums">
+                    {Object.entries(saveData.speedrun?.fastestByLevel ?? {})
+                      .sort(([a], [b]) => Number(a) - Number(b))
+                      .map(([lvId, sec]) => (
+                        <div
+                          key={lvId}
+                          className="rounded-xl border border-white/10 bg-slate-950/75 px-3 py-2 text-center"
+                        >
+                          <div className="text-[11px] text-slate-400">Level {lvId}</div>
+                          <div className="font-display text-sm font-bold text-sky-300">
+                            {formatSpeedrunTime(sec)}
+                          </div>
+                        </div>
+                      ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Local Leaderboard (JSON-ready for future online sync) */}
+              <div className="rounded-2xl border border-white/12 bg-slate-900/80 p-3.5">
+                <div className="mb-2.5 flex items-center justify-between gap-2">
+                  <h3 className="font-display text-base font-bold text-white">
+                    Local Leaderboard
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={handleCopyLeaderboard}
+                    className="rounded-lg border border-sky-400/40 bg-sky-500/15 px-3 py-1.5 text-xs font-semibold text-sky-200 hover:bg-sky-500/25 transition-colors cursor-pointer"
+                  >
+                    {copiedJson ? 'Copied JSON' : 'Copy JSON'}
+                  </button>
+                </div>
+                {(saveData.leaderboard ?? []).length === 0 ? (
+                  <p className="text-xs text-slate-400">
+                    No leaderboard entries yet. Finish a level, daily, boss, or wave to post your first run.
+                  </p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs tabular-nums">
+                      <thead className="border-b border-white/10 text-slate-400">
+                        <tr>
+                          <th className="py-1.5 pr-2 font-medium">#</th>
+                          <th className="py-1.5 pr-2 font-medium">Mode</th>
+                          <th className="py-1.5 pr-2 font-medium">Score</th>
+                          <th className="py-1.5 pr-2 font-medium">Rank</th>
+                          <th className="py-1.5 pr-2 font-medium">Time</th>
+                          <th className="py-1.5 font-medium">Birds</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-white/5 text-slate-200">
+                        {(saveData.leaderboard ?? []).slice(0, 12).map((entry, idx) => (
+                          <tr key={entry.id}>
+                            <td className="py-1.5 pr-2 font-bold text-amber-300">{idx + 1}</td>
+                            <td className="py-1.5 pr-2 capitalize">{entry.scopeKey.replace(':', ' · ')}</td>
+                            <td className="py-1.5 pr-2 font-bold text-white">
+                              {entry.score.toLocaleString()}
+                            </td>
+                            <td className="py-1.5 pr-2 font-semibold text-emerald-300">
+                              {entry.rank}
+                            </td>
+                            <td className="py-1.5 pr-2 text-sky-300">
+                              {formatSpeedrunTime(entry.clearTimeSec)}
+                            </td>
+                            <td className="py-1.5">{entry.birdsUsed}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
             </div>
           )}

@@ -10,6 +10,8 @@ import { TutorialCoach } from './components/TutorialCoach';
 import { WebcamPreview } from './components/WebcamPreview';
 import type { AchievementDef } from './game/achievements';
 import { soundEngine } from './game/audio';
+import type { CustomizationLoadout } from './game/customization';
+import { getDailyChallengeSpec, getLocalDateKey } from './game/dailyChallenge';
 import { FeatherFling2DEngine } from './game/engine2d';
 import { HandTracker } from './game/handTracker';
 import {
@@ -21,8 +23,11 @@ import {
 import {
   loadSaveData,
   selectActiveCosmetic,
+  syncAchievementsFromCurrentSave,
+  updateCustomizationLoadout,
   type SaveDataV2,
 } from './game/persistence';
+import { getLocalWeekKey, getWeeklyChallengeSpec } from './game/weeklyChallenge';
 import {
   loadSettings,
   resetSettings,
@@ -73,7 +78,9 @@ export default function App() {
   const cameraDisabledByUserRef = useRef(false);
 
   const [hud, setHud] = useState<GameHudSnapshot>(INITIAL_HUD);
-  const [saveData, setSaveData] = useState<SaveDataV2>(() => loadSaveData());
+  const [saveData, setSaveData] = useState<SaveDataV2>(
+    () => syncAchievementsFromCurrentSave().save,
+  );
   const progress = saveData.levels;
   const unlockedAchievementCount = Object.keys(saveData.achievements).length;
   const [progressOpen, setProgressOpen] = useState(false);
@@ -283,6 +290,14 @@ export default function App() {
     engineRef.current?.setSelectedCosmetic?.(updated.selectedCosmetic);
   }, []);
 
+  const handleUpdateLoadout = useCallback((patch: Partial<CustomizationLoadout>) => {
+    const updated = updateCustomizationLoadout(patch);
+    setSaveData(updated);
+    if (updated.customization) {
+      engineRef.current?.setCustomizationLoadout?.(updated.customization);
+    }
+  }, []);
+
   const handleDismissAchievement = useCallback(() => {
     setAchievementQueue((prev) => prev.slice(1));
   }, []);
@@ -413,6 +428,30 @@ export default function App() {
             setProgressOpen(true);
           }}
           unlockedAchievementCount={unlockedAchievementCount}
+          onStartDaily={() => {
+            setCustomizingLevelId(null);
+            engineRef.current?.startDailyChallenge();
+          }}
+          onStartWeekly={() => {
+            setCustomizingLevelId(null);
+            engineRef.current?.startWeeklyChallenge();
+          }}
+          onStartEndless={() => {
+            setCustomizingLevelId(null);
+            engineRef.current?.startEndlessSiege(1);
+          }}
+          dailyCompletedToday={Boolean(saveData.daily?.bestScoreByDate[getLocalDateKey()])}
+          dailyStreak={saveData.daily?.streak ?? 0}
+          dailyMutatorName={getDailyChallengeSpec(getLocalDateKey()).mutator.shortLabel}
+          weeklyCompleted={Boolean(saveData.weekly?.bestScoreByWeek[getLocalWeekKey()])}
+          weeklyMutatorName={getWeeklyChallengeSpec(getLocalWeekKey()).mutator.shortLabel}
+          endlessBestWave={saveData.endless?.bestWave ?? 0}
+          endlessBestScore={saveData.endless?.bestScore ?? 0}
+          bosses={saveData.bosses}
+          onStartBoss={(theme) => {
+            setCustomizingLevelId(null);
+            engineRef.current?.startBossBattle(theme);
+          }}
         />
       )}
 
@@ -435,6 +474,8 @@ export default function App() {
             onOpenSettings={() => setSettingsOpen(true)}
             onOpenBirdGuide={(bird) => setGuideBird(bird ?? 'red')}
             onStartChallenge={() => engineRef.current?.startChallengeLevel?.()}
+            onToggleGhost={() => engineRef.current?.toggleBestGhost?.()}
+            onWatchReplay={() => engineRef.current?.startShotReplay?.()}
             reducedMotion={settings.reducedMotion}
           />
 
@@ -481,6 +522,7 @@ export default function App() {
         <ProgressHubModal
           saveData={saveData}
           onSelectCosmetic={handleSelectCosmetic}
+          onUpdateLoadout={handleUpdateLoadout}
           onClose={() => setProgressOpen(false)}
         />
       )}

@@ -3,7 +3,9 @@ import {
   Award,
   Clock,
   Crosshair,
+  Crown,
   Flame,
+  Ghost,
   Grid2x2,
   HelpCircle,
   Maximize,
@@ -11,6 +13,7 @@ import {
   Play,
   RotateCcw,
   Settings,
+  Sparkles,
   Star,
   Volume2,
   VolumeX,
@@ -18,6 +21,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { getRankBreakdown, LEVELS } from '../game/levels';
+import { formatSpeedrunTime } from '../game/replays';
 import {
   BIRD_META,
   type BirdType,
@@ -40,6 +44,8 @@ interface GameHudProps {
   onOpenSettings?: () => void;
   onOpenBirdGuide?: (bird: BirdType | null) => void;
   onStartChallenge?: () => void;
+  onToggleGhost?: () => void;
+  onWatchReplay?: () => void;
   reducedMotion?: boolean;
 }
 
@@ -126,6 +132,8 @@ export function GameHud({
   onOpenSettings,
   onOpenBirdGuide,
   onStartChallenge,
+  onToggleGhost,
+  onWatchReplay,
   reducedMotion = false,
 }: GameHudProps) {
   const showOverlayModal = hud.phase === 'victory' || hud.phase === 'failed';
@@ -384,6 +392,15 @@ export function GameHud({
                   {hud.mechanicTag}
                 </span>
               )}
+              {hud.mutatorLabel && hud.mutatorDescription && !hud.mechanicTag?.includes(hud.mutatorLabel) && (
+                <span
+                  title={hud.mutatorDescription}
+                  className="inline-flex items-center gap-0.5 text-cyan-300 font-semibold"
+                >
+                  <Sparkles className="h-2.5 w-2.5 shrink-0" />
+                  <span>{hud.mutatorLabel}</span>
+                </span>
+              )}
               {hud.challengeMode && hud.challengeTimeLeftSec !== undefined && (
                 <>
                   <span aria-hidden="true" className="text-white/25">
@@ -444,6 +461,46 @@ export function GameHud({
           )}
         </div>
 
+        {/* Active Boss Health Bar (multi-phase + weak point + attack charge) */}
+        {hud.playMode === 'boss' && hud.bossName && hud.bossMaxHp && hud.phase !== 'victory' && hud.phase !== 'failed' && (
+          <div className="pointer-events-none hidden sm:flex min-w-[260px] max-w-[360px] flex-1 flex-col gap-1 rounded-2xl border border-rose-400/45 bg-slate-950/88 px-3.5 py-2 text-white shadow-xl backdrop-blur-sm">
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 font-display text-sm font-bold text-rose-200 truncate">
+                <Crown className="h-3.5 w-3.5 text-amber-300 shrink-0" />
+                <span>{hud.bossName}</span>
+              </span>
+              <span className="text-[10px] font-bold uppercase tracking-wider text-amber-300 whitespace-nowrap">
+                Phase {hud.bossPhase ?? 1}/3 · {hud.bossPhaseLabel}
+              </span>
+            </div>
+            <div className="relative h-3 w-full overflow-hidden rounded-full bg-slate-800 border border-white/15">
+              <div
+                className={`h-full transition-all duration-200 ${
+                  hud.bossPhase === 3
+                    ? 'bg-gradient-to-r from-rose-600 to-amber-400'
+                    : hud.bossPhase === 2
+                      ? 'bg-gradient-to-r from-orange-500 to-amber-300'
+                      : 'bg-gradient-to-r from-rose-500 to-rose-400'
+                }`}
+                style={{
+                  width: `${Math.max(0, Math.min(100, ((hud.bossHp ?? 0) / hud.bossMaxHp) * 100))}%`,
+                }}
+              />
+              {/* Phase threshold ticks at 33% and 66% */}
+              <span className="absolute inset-y-0 left-1/3 w-0.5 bg-slate-950/75" aria-hidden="true" />
+              <span className="absolute inset-y-0 left-2/3 w-0.5 bg-slate-950/75" aria-hidden="true" />
+            </div>
+            <div className="flex items-center justify-between gap-2 text-[10px] font-medium text-slate-300 tabular-nums">
+              <span>
+                Weak Point: <strong className="text-amber-300">{hud.bossWeakPointLabel}</strong>
+              </span>
+              <span>
+                {hud.bossHp ?? 0}/{hud.bossMaxHp} HP
+              </span>
+            </div>
+          </div>
+        )}
+
         {/* Top-right: Precision · Restart · Levels · Mute · Fullscreen (>= 44px touch targets on mobile) */}
         <div className="pointer-events-auto flex shrink-0 items-center gap-1.5 sm:gap-2">
           {onTogglePrecisionAim && (
@@ -465,6 +522,24 @@ export function GameHud({
               <span className="hidden sm:inline">Precision</span>
             </button>
           )}
+          {onToggleGhost && hud.hasBestGhost && (
+            <button
+              type="button"
+              onClick={onToggleGhost}
+              aria-pressed={Boolean(hud.ghostEnabled)}
+              className={`flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-xl px-2.5 sm:px-3 py-2 text-xs font-semibold shadow-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                hud.ghostEnabled
+                  ? 'bg-sky-500/25 border-sky-300/60 text-sky-200 hover:bg-sky-500/35'
+                  : 'bg-slate-950/80 border-white/15 text-slate-300 hover:bg-slate-800'
+              }`}
+              aria-label="Toggle best-run ghost"
+              title="Toggle best-run ghost"
+            >
+              <Ghost className="h-4 w-4 text-sky-300" />
+              <span className="hidden sm:inline">Ghost</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onRestart}
@@ -672,15 +747,19 @@ export function GameHud({
             hud.phase === 'victory' ? 'bg-slate-950/64 backdrop-blur-xs' : 'bg-rose-950/62 backdrop-blur-xs'
           }`}
         >
-          {/* Warm radial spotlight behind victory card */}
+          {/* Warm radial spotlight behind victory card (respects equipped victory animation style) */}
           {hud.phase === 'victory' && (
             <div
               className="pointer-events-none absolute inset-0 animate-spotlight-glow"
               style={{
                 background:
-                  hud.starsEarned >= 1
-                    ? 'radial-gradient(circle at 50% 44%, rgba(251,191,36,0.28) 0%, rgba(245,158,11,0.08) 32%, transparent 62%)'
-                    : 'radial-gradient(circle at 50% 44%, rgba(56,189,248,0.18) 0%, transparent 56%)',
+                  hud.victoryAnim === 'aurora'
+                    ? 'radial-gradient(circle at 30% 35%, rgba(56,189,248,0.28) 0%, transparent 45%), radial-gradient(circle at 72% 45%, rgba(167,139,250,0.26) 0%, transparent 50%), radial-gradient(circle at 50% 60%, rgba(52,211,153,0.18) 0%, transparent 55%)'
+                    : hud.victoryAnim === 'fireworks'
+                      ? 'radial-gradient(circle at 28% 30%, rgba(251,113,133,0.28) 0%, transparent 34%), radial-gradient(circle at 74% 34%, rgba(250,204,21,0.28) 0%, transparent 36%), radial-gradient(circle at 50% 52%, rgba(56,189,248,0.22) 0%, transparent 44%)'
+                      : hud.starsEarned >= 1
+                        ? 'radial-gradient(circle at 50% 44%, rgba(251,191,36,0.28) 0%, rgba(245,158,11,0.08) 32%, transparent 62%)'
+                        : 'radial-gradient(circle at 50% 44%, rgba(56,189,248,0.18) 0%, transparent 56%)',
               }}
             />
           )}
@@ -1066,8 +1145,22 @@ export function GameHud({
                       {displayedTotal.toLocaleString()}
                     </span>
                   </div>
-                  <div className="text-right text-xs text-slate-400">
-                    Best {bestDisplayed.toLocaleString()}
+                  <div className="mt-1 flex items-center justify-between text-xs text-slate-300 tabular-nums">
+                    <span className="inline-flex items-center gap-1.5">
+                      <Clock className="h-3.5 w-3.5 text-sky-300" />
+                      <span>
+                        Time {formatSpeedrunTime(hud.runTimeSec ?? 0)}
+                        {hud.isNewSpeedrunBest ? ' · PB' : ''}
+                      </span>
+                      {hud.leaderboardRank !== undefined && (
+                        <span className="ml-1 font-bold text-amber-300">
+                          #{hud.leaderboardRank}
+                        </span>
+                      )}
+                    </span>
+                    <span className="text-slate-400">
+                      Best {bestDisplayed.toLocaleString()}
+                    </span>
                   </div>
                 </div>
               ) : (
@@ -1153,6 +1246,17 @@ export function GameHud({
                     <span>Levels</span>
                   </button>
 
+                  {onWatchReplay && hud.hasShotReplay && (
+                    <button
+                      type="button"
+                      onClick={onWatchReplay}
+                      className="flex min-h-[48px] items-center justify-center gap-2 rounded-2xl bg-sky-950/90 px-4 py-2.5 text-sm font-semibold text-sky-200 border border-sky-400/45 hover:bg-sky-900 transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <Play className="h-4 w-4 text-sky-300" />
+                      <span>{hud.replayPlaying ? 'Playing…' : 'Watch Replay'}</span>
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     onClick={onRestart}
@@ -1181,7 +1285,19 @@ export function GameHud({
                     className="font-display flex min-h-[48px] items-center justify-center gap-2 rounded-2xl bg-gradient-to-b from-amber-300 to-orange-500 px-7 py-2.5 text-base font-bold text-slate-950 border-b-4 border-orange-700 hover:brightness-105 active:translate-y-0.5 transition-all cursor-pointer whitespace-nowrap"
                   >
                     <Play className="h-5 w-5 fill-slate-950" />
-                    <span>{hud.levelId < 10 ? 'Next Level' : 'Play Again'}</span>
+                    <span>
+                      {hud.playMode === 'boss'
+                        ? 'Rematch Boss'
+                        : hud.playMode === 'endless'
+                          ? `Next Wave · ${(hud.endlessWave ?? 1) + 1}`
+                          : hud.playMode === 'daily'
+                            ? 'Replay Daily'
+                            : hud.playMode === 'weekly'
+                              ? 'Replay Weekly'
+                              : hud.levelId < 10
+                                ? 'Next Level'
+                                : 'Play Again'}
+                    </span>
                   </button>
                 </>
               ) : (

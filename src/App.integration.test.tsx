@@ -5,7 +5,8 @@ import App from './App';
 import { FeatherFling2DEngine } from './game/engine2d';
 import { isLevelUnlocked, loadProgress } from './game/levels';
 import { hasCompletedTutorial } from './game/onboarding';
-import type { BirdType } from './game/types';
+import { loadSaveData } from './game/persistence';
+import type { BirdType, ChallengeType } from './game/types';
 import { createMockCanvas2DContext } from './test/canvasMock';
 
 const trackerMock = vi.hoisted(() => {
@@ -107,10 +108,12 @@ describe('App multi-component integration journeys', () => {
       this: FeatherFling2DEngine,
       levelId?: number,
       customBirds?: BirdType[],
+      challengeMode?: boolean,
+      challengeType?: ChallengeType,
     ) {
       // oxlint-disable-next-line typescript/no-this-alias -- capturing mock receiver instance
       capturedEngine = this;
-      return origStartGame.call(this, levelId, customBirds);
+      return origStartGame.call(this, levelId, customBirds, challengeMode, challengeType);
     });
   });
 
@@ -589,5 +592,74 @@ describe('App multi-component integration journeys', () => {
     });
     expect(hasCompletedTutorial()).toBe(true);
     expect(await screen.findByText(/you’re ready!/i)).toBeInTheDocument();
+  });
+
+  it('migrates legacy v1 save, unlocks & equips chapter reward, and records a failed Time Trial attempt without overwriting normal progress', async () => {
+    window.localStorage.setItem(
+      'featherfling2d_progress_v1',
+      JSON.stringify({
+        1: { stars: 3, bestScore: 20000, completed: true, rank: 'S' },
+        2: { stars: 3, bestScore: 22000, completed: true, rank: 'A' },
+        3: { stars: 2, bestScore: 18500, completed: true, rank: 'B' },
+        4: { stars: 3, bestScore: 24000, completed: true, rank: 'S' },
+      }),
+    );
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    // 1. Open Progress Hub directly from Start Menu & confirm legacy migration unlocked achievement
+    await user.click(screen.getByRole('button', { name: /progress/i }));
+    await user.click(screen.getByRole('tab', { name: /achievements/i }));
+    expect(screen.getByText('Meadow Conqueror')).toBeInTheDocument();
+
+    // 2. Switch to Rewards tab and equip Golden Meadow trail unlocked by legacy save
+    await user.click(screen.getByRole('tab', { name: /rewards/i }));
+    expect(screen.getByText('Golden Meadow')).toBeInTheDocument();
+    const equipButtons = screen.getAllByRole('button', { name: /equip trail/i });
+    await user.click(equipButtons[0]);
+
+    expect(loadSaveData().selectedCosmetic).toBe('meadow_gold');
+    expect(loadSaveData().achievements.meadow_conqueror).toBeDefined();
+
+    // Close Progress Hub
+    await user.click(screen.getByRole('button', { name: /close progress hub/i }));
+
+    // 3. Launch Level 1 Time Trial challenge via Flock / CharacterSelect UI
+    await user.click(screen.getByRole('button', { name: /levels/i }));
+    expect(screen.getByRole('heading', { name: /campaign map/i })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /meadow outpost/i }));
+    await user.click(screen.getByRole('button', { name: /^challenge$/i }));
+    await user.click(screen.getByRole('radio', { name: /time trial/i }));
+    await user.click(screen.getByRole('button', { name: /launch challenge/i }));
+
+    expect(capturedEngine).not.toBeNull();
+    act(() => {
+      forceAiming();
+    });
+    expect(await screen.findByText(/s left/i)).toBeInTheDocument();
+
+    // 4. Advance simulation past Time Trial limit (40s on Level 1) so timeout fails cleanly
+    const internal = capturedEngine as unknown as {
+      stepSimulation: (simDt: number, rawDt: number) => void;
+    };
+    act(() => {
+      internal.stepSimulation(45, 45);
+    });
+
+    expect(await screen.findByText(/challenge failed/i)).toBeInTheDocument();
+    expect(screen.getByText(/time limit expired/i)).toBeInTheDocument();
+
+    // 5. Verify persistence preserved normal bests and equipped cosmetic while logging 1 failed attempt
+    const afterFail = loadSaveData();
+    expect(afterFail.selectedCosmetic).toBe('meadow_gold');
+    expect(afterFail.levels[1].completed).toBe(true);
+    expect(afterFail.levels[1].bestScore).toBe(20000);
+    expect(afterFail.levels[1].rank).toBe('S');
+    expect(afterFail.levels[1].challenges?.time_trial).toMatchObject({
+      completed: false,
+      bestScore: 0,
+      attempts: 1,
+    });
   });
 });

@@ -89,10 +89,22 @@ export interface CollisionContext {
   addHitStop?: (duration: number) => void;
   triggerSlowMo: (duration: number, force?: boolean) => void;
   deferChainReactions?: boolean;
+  impactDamageMult?: number;
+  blastRadiusMult?: number;
+  blastForceMult?: number;
+  transformPigDamage?: (
+    pig: PigEntity,
+    dmg: number,
+    sourceKind: 'impact' | 'blast' | 'slam',
+    hitX?: number,
+    hitY?: number,
+  ) => number;
+  onPigDamaged?: (pig: PigEntity, appliedDmg: number) => void;
   onShotEvent?: (kind: 'pig' | 'block' | 'tnt' | 'ground', label?: string) => void;
   onBlast?: (x: number, y: number, radius: number, isBarrel: boolean) => void;
   onImpactFlash?: (intensity: number, color: string) => void;
   onObstacleHit?: (body: Matter.Body, kind: 'bumper' | 'iron_pillar', bird: ActiveBirdEntity | null) => void;
+  onBridgeHit?: (body: Matter.Body, speed: number) => void;
   spawnBurst: (
     x: number,
     y: number,
@@ -495,6 +507,10 @@ export class CollisionSystem {
         const obsBody = a.label === 'obstacle:iron_pillar' ? a : b;
         ctx.onObstacleHit?.(obsBody, 'iron_pillar', hitBird);
       }
+      if ((a.label === 'platform:bridge' || b.label === 'platform:bridge') && speed > 2.8) {
+        const bridgeBody = a.label === 'platform:bridge' ? a : b;
+        ctx.onBridgeHit?.(bridgeBody, speed);
+      }
 
       // Terence Heavy Slam & Silver Loop Dive ground/structure impact -> wide visible dust ring!
       if (hitBird.slamActive && !hitBird.slamLanded && speed > 2.5) {
@@ -541,7 +557,7 @@ export class CollisionSystem {
           const dist = Math.hypot(pig.body.position.x - bx, pig.body.position.y - by);
           if (dist < slamRadius - 14) {
             Matter.Sleeping.set(pig.body, false);
-            this.damagePig(pig, (1 - dist / (slamRadius - 14)) * 32, ctx);
+            this.damagePig(pig, (1 - dist / (slamRadius - 14)) * 32, ctx, 'slam', bx, by);
           }
         }
       }
@@ -658,6 +674,7 @@ export class CollisionSystem {
       ctx.addShake(Math.min(5.5, speed * 0.35));
     }
 
+    const impactMult = ctx.impactDamageMult ?? 1;
     if (blkA && !blkA.destroyed) {
       const dmg = computeImpactDamage({
         material: blkA.material,
@@ -666,7 +683,7 @@ export class CollisionSystem {
         strikerMass: b.mass,
         targetMass: a.mass,
         isBirdHit,
-        baseMult,
+        baseMult: baseMult * impactMult,
         materialBonus: materialBonusFor(blkA),
         stoneCrush: blkA.material === 'stone' ? 1 : stoneCrushA,
         contactIntensity,
@@ -683,7 +700,7 @@ export class CollisionSystem {
         strikerMass: a.mass,
         targetMass: b.mass,
         isBirdHit,
-        baseMult,
+        baseMult: baseMult * impactMult,
         materialBonus: materialBonusFor(blkB),
         stoneCrush: blkB.material === 'stone' ? 1 : stoneCrushB,
         contactIntensity,
@@ -694,10 +711,24 @@ export class CollisionSystem {
     }
     const dirFactor = 0.65 + 0.35 * normalAlignment;
     if (pigA && !pigA.destroyed) {
-      this.damagePig(pigA, speed * baseMult * 1.45 * stoneCrushPig * dirFactor, ctx);
+      this.damagePig(
+        pigA,
+        speed * baseMult * 1.45 * stoneCrushPig * dirFactor,
+        ctx,
+        'impact',
+        contactX,
+        contactY,
+      );
     }
     if (pigB && !pigB.destroyed) {
-      this.damagePig(pigB, speed * baseMult * 1.45 * stoneCrushPig * dirFactor, ctx);
+      this.damagePig(
+        pigB,
+        speed * baseMult * 1.45 * stoneCrushPig * dirFactor,
+        ctx,
+        'impact',
+        contactX,
+        contactY,
+      );
     }
   }
 
@@ -793,8 +824,10 @@ export class CollisionSystem {
     if (block.material === 'tnt' || block.material === 'barrel') {
       const isBarrel = block.material === 'barrel';
       const spec = MATERIAL_PROPERTIES[block.material];
-      const blastRadius = spec.blastRadius ?? (isBarrel ? 215 : 185);
-      const blastStrength = spec.blastStrength ?? (isBarrel ? 0.31 : 0.26);
+      const radiusMult = ctx.blastRadiusMult ?? 1;
+      const forceMult = ctx.blastForceMult ?? 1;
+      const blastRadius = (spec.blastRadius ?? (isBarrel ? 215 : 185)) * radiusMult;
+      const blastStrength = (spec.blastStrength ?? (isBarrel ? 0.31 : 0.26)) * forceMult;
       const baseBlast = spec.scoreValue;
       ctx.onShotEvent?.('tnt');
       this.chainCount++;
@@ -903,10 +936,22 @@ export class CollisionSystem {
     }
   }
 
-  public damagePig(pig: PigEntity, dmg: number, ctx: CollisionContext): void {
+  public damagePig(
+    pig: PigEntity,
+    dmg: number,
+    ctx: CollisionContext,
+    sourceKind: 'impact' | 'blast' | 'slam' = 'impact',
+    hitX?: number,
+    hitY?: number,
+  ): void {
     if (pig.destroyed) return;
-    pig.hp -= dmg;
-    if (dmg >= 3) pig.flashTimer = 0.11;
+    const applied = ctx.transformPigDamage
+      ? ctx.transformPigDamage(pig, dmg, sourceKind, hitX, hitY)
+      : dmg;
+    if (applied <= 0) return;
+    pig.hp -= applied;
+    if (applied >= 3) pig.flashTimer = 0.11;
+    ctx.onPigDamaged?.(pig, applied);
     if (pig.hp > 0) return;
 
     pig.destroyed = true;
@@ -1068,7 +1113,7 @@ export class CollisionSystem {
               y: -falloff * 0.05,
             });
           }
-          this.damagePig(pig, 95 * falloff, ctx);
+          this.damagePig(pig, 95 * falloff, ctx, 'blast', x, y);
         }
       }
     } finally {

@@ -13,15 +13,18 @@ import {
   drawWindStreaks,
   drawWorldScenery,
 } from './renderer2d';
+import { sampleReplayPositionAtTime, type ShotReplayDef } from './replays';
 import {
   BIRD_META,
   PIG_STATS,
   WORLD_2D,
   type BirdType,
+  type EnvironmentZoneDef,
   type GamePhase,
   type ObstacleDef,
   type PlatformDef,
   type PredictedTarget,
+  type PressureSwitchDef,
   type ThemeId,
 } from './types';
 
@@ -36,7 +39,16 @@ export interface SceneRenderInput {
   elapsed: number;
   phase: GamePhase;
   theme: ThemeId;
-  platforms: Array<PlatformDef & { detached?: boolean }>;
+  platforms: Array<
+    PlatformDef & {
+      detached?: boolean;
+      collapsed?: boolean;
+      hitsTaken?: number;
+      angle?: number;
+    }
+  >;
+  zones?: EnvironmentZoneDef[];
+  switches?: Array<PressureSwitchDef & { triggered?: boolean; flashTimer?: number }>;
   obstacles?: Array<ObstacleDef & { bounceTimer?: number }>;
   windX?: number;
   blocks: BlockEntity[];
@@ -53,6 +65,10 @@ export interface SceneRenderInput {
   launchVy: number;
   powerPct: number;
   lastShotTrail: Array<{ x: number; y: number }>;
+  bestGhostShots?: ShotReplayDef[];
+  activeReplay?: { shot: ShotReplayDef; tSec: number };
+  slingshotPalette?: { outer: string; inner: string; bandTip: string; pouch: string; band: string };
+  skinAura?: { haloColor: string; ringColor: string };
   precisionAim?: boolean;
   slingRecoil?: number;
   graphicsQuality?: GraphicsQuality;
@@ -69,6 +85,16 @@ export interface SceneRenderInput {
   reducedMotion?: boolean;
   impactFlash?: number;
   impactFlashColor?: string;
+  bossOverlay?: {
+    pigId: number;
+    bodyScale: number;
+    phase: 1 | 2 | 3;
+    weakPointOffsetX: number;
+    weakPointOffsetY: number;
+    weakPointColor: string;
+    weakPointRadius: number;
+    attackPct: number;
+  };
 }
 
 /**
@@ -82,7 +108,7 @@ export class Renderer2D {
     birdRadius: number,
     pigs: PigEntity[],
     blocks: BlockEntity[],
-    platforms: PlatformDef[],
+    platforms: Array<PlatformDef & { collapsed?: boolean; angle?: number }>,
     obstacles: ObstacleDef[] = [],
   ): PredictedTarget | null {
     // 1. Living pigs (circle vs circle)
@@ -126,9 +152,23 @@ export class Renderer2D {
       }
     }
 
-    // 4. Static floating islands, terraces, moving lifts, & suspended platforms
+    // 4. Static floating islands, terraces, moving lifts, suspended, ice, bridges, & rotating beams
     for (let i = 0; i < platforms.length; i++) {
       const pl = platforms[i];
+      if (pl.collapsed) continue;
+      if (pl.kind === 'rotating') {
+        const cx = pl.x;
+        const cy = pl.topY + pl.h * 0.5;
+        const ang = -(pl.angle ?? pl.initialAngle ?? 0);
+        const dx = x - cx;
+        const dy = y - cy;
+        const lx = dx * Math.cos(ang) - dy * Math.sin(ang);
+        const ly = dx * Math.sin(ang) + dy * Math.cos(ang);
+        if (Math.abs(lx) <= pl.w * 0.5 + pad && Math.abs(ly) <= pl.h * 0.5 + pad) {
+          return 'ground';
+        }
+        continue;
+      }
       if (
         x >= pl.x - pl.w * 0.5 - pad &&
         x <= pl.x + pl.w * 0.5 + pad &&
@@ -146,6 +186,36 @@ export class Renderer2D {
   }
 
   public drawTrajectory(ctx: CanvasRenderingContext2D, input: SceneRenderInput): PredictedTarget {
+    // Saved best-run ghost arcs (cyan translucent curves so players can race their PR)
+    if (
+      input.bestGhostShots &&
+      input.bestGhostShots.length > 0 &&
+      input.phase === 'aiming'
+    ) {
+      ctx.save();
+      for (let s = 0; s < input.bestGhostShots.length; s++) {
+        const pts = input.bestGhostShots[s].points;
+        if (pts.length < 2) continue;
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.34)';
+        ctx.lineWidth = 2.5;
+        ctx.setLineDash([5, 7]);
+        ctx.beginPath();
+        ctx.moveTo(pts[0].x, pts[0].y);
+        for (let i = 1; i < pts.length; i++) {
+          ctx.lineTo(pts[i].x, pts[i].y);
+        }
+        ctx.stroke();
+        const end = pts[pts.length - 1];
+        ctx.setLineDash([]);
+        ctx.fillStyle = 'rgba(125, 211, 252, 0.48)';
+        ctx.beginPath();
+        ctx.arc(end.x, end.y, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
+
     // Subtle previous-shot ghost arc so players can dial in their next shot (skipped on low quality)
     if (
       input.graphicsQuality !== 'low' &&
@@ -504,19 +574,255 @@ export class Renderer2D {
       drawWindStreaks(ctx, input.windX, input.elapsed);
     }
 
-    // Floating islands, terraces, moving lifts, & suspended platforms
+    // Wind tunnels & localized gravity zones (drawn behind platforms and characters)
+    if (input.zones && input.zones.length > 0) {
+      for (let i = 0; i < input.zones.length; i++) {
+        const z = input.zones[i];
+        ctx.save();
+        ctx.translate(z.x, z.y);
+        const hw = z.w * 0.5;
+        const hh = z.h * 0.5;
+        if (z.kind === 'wind_tunnel') {
+          const grad = ctx.createLinearGradient(-hw, 0, hw, 0);
+          grad.addColorStop(0, 'rgba(125, 211, 252, 0.08)');
+          grad.addColorStop(0.5, 'rgba(56, 189, 248, 0.22)');
+          grad.addColorStop(1, 'rgba(125, 211, 252, 0.08)');
+          ctx.fillStyle = grad;
+          ctx.fillRect(-hw, -hh, z.w, z.h);
+          ctx.strokeStyle = 'rgba(186, 230, 253, 0.55)';
+          ctx.lineWidth = 2;
+          ctx.setLineDash([8, 6]);
+          ctx.strokeRect(-hw, -hh, z.w, z.h);
+          ctx.setLineDash([]);
+
+          // Animated airflow chevrons pointing in the tunnel force direction
+          const fx = z.forceX ?? 0;
+          const fy = z.forceY ?? 0;
+          const dirAngle = Math.atan2(fy, fx || 1);
+          const flowSign = Math.hypot(fx, fy) > 0.00001 ? 1 : 0;
+          const speed = 64 * (flowSign || 1);
+          const chevCount = Math.max(3, Math.floor(z.w / 62));
+          ctx.strokeStyle = 'rgba(224, 242, 254, 0.8)';
+          ctx.lineWidth = 2.6;
+          ctx.lineCap = 'round';
+          for (let c = 0; c < chevCount; c++) {
+            const phase = ((input.elapsed * speed) / z.w + c / chevCount) % 1;
+            const cx = -hw + 20 + phase * (z.w - 40);
+            ctx.save();
+            ctx.translate(cx, Math.sin(input.elapsed * 3 + c) * (hh * 0.22));
+            ctx.rotate(dirAngle);
+            ctx.beginPath();
+            ctx.moveTo(-7, -9);
+            ctx.lineTo(6, 0);
+            ctx.lineTo(-7, 9);
+            ctx.stroke();
+            ctx.restore();
+          }
+        } else {
+          const isLow = (z.gravityScale ?? 0.35) < 1;
+          const baseColor = isLow ? '167, 139, 250' : '249, 115, 22';
+          const grad = ctx.createLinearGradient(0, hh, 0, -hh);
+          grad.addColorStop(0, `rgba(${baseColor}, 0.08)`);
+          grad.addColorStop(0.5, `rgba(${baseColor}, 0.22)`);
+          grad.addColorStop(1, `rgba(${baseColor}, 0.08)`);
+          ctx.fillStyle = grad;
+          ctx.fillRect(-hw, -hh, z.w, z.h);
+          ctx.strokeStyle = `rgba(${baseColor}, 0.65)`;
+          ctx.lineWidth = 2;
+          ctx.setLineDash([6, 6]);
+          ctx.strokeRect(-hw, -hh, z.w, z.h);
+          ctx.setLineDash([]);
+
+          // Floating directional wave lines indicating low-G lift or heavy-G pull
+          const waveCount = 3;
+          ctx.strokeStyle = `rgba(${isLow ? '221, 214, 254' : '254, 215, 170'}, 0.72)`;
+          ctx.lineWidth = 2;
+          for (let w = 0; w < waveCount; w++) {
+            const prog = ((input.elapsed * (isLow ? 0.55 : -0.65) + w / waveCount) % 1 + 1) % 1;
+            const wy = hh - prog * z.h;
+            ctx.beginPath();
+            ctx.moveTo(-hw + 18, wy);
+            ctx.lineTo(0, wy + (isLow ? -8 : 8));
+            ctx.lineTo(hw - 18, wy);
+            ctx.stroke();
+          }
+          ctx.fillStyle = `rgba(${isLow ? '237, 233, 254' : '255, 237, 213'}, 0.9)`;
+          ctx.font = 'bold 11px system-ui, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText(z.label ?? (isLow ? 'LOW-G' : 'HEAVY-G'), 0, -hh + 15);
+        }
+        ctx.restore();
+      }
+    }
+
+    // Signal cables connecting pressure switches to linked targets (drawn under platforms)
+    if (input.switches && input.switches.length > 0) {
+      for (let i = 0; i < input.switches.length; i++) {
+        const sw = input.switches[i];
+        let tx = sw.targetX;
+        let ty = sw.targetY;
+        if ((tx === undefined || ty === undefined) && sw.targetPlatformId) {
+          const targetPlat = input.platforms.find((p) => p.id === sw.targetPlatformId);
+          if (targetPlat) {
+            tx = targetPlat.x;
+            ty = targetPlat.topY + targetPlat.h * 0.5;
+          }
+        }
+        if (tx !== undefined && ty !== undefined) {
+          ctx.save();
+          ctx.strokeStyle = sw.triggered
+            ? 'rgba(148, 163, 184, 0.35)'
+            : 'rgba(250, 204, 21, 0.72)';
+          ctx.lineWidth = sw.triggered ? 2 : 2.6;
+          ctx.setLineDash([7, 6]);
+          ctx.beginPath();
+          ctx.moveTo(sw.x, sw.y);
+          ctx.quadraticCurveTo((sw.x + tx) * 0.5, Math.min(sw.y, ty) + 28, tx, ty);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.restore();
+        }
+      }
+    }
+
+    // Floating islands, terraces, moving lifts, suspended, ice, bridges, & rotating beams
     for (let i = 0; i < input.platforms.length; i++) {
       const pl = input.platforms[i];
+      if (pl.collapsed) continue;
       ctx.save();
       ctx.translate(pl.x, pl.topY + pl.h / 2);
-      drawTerrainPlatform2D(ctx, pl.w, pl.h, pl.kind, input.theme, {
-        detached: pl.detached,
-        anchorY: pl.anchorY,
-        topY: pl.topY,
-        time: input.elapsed,
-        motionAxis: pl.motion?.axis,
-      });
+      if (pl.kind === 'rotating') {
+        ctx.rotate(pl.angle ?? pl.initialAngle ?? 0);
+        const hw = pl.w * 0.5;
+        const hh = pl.h * 0.5;
+        ctx.fillStyle = '#334155';
+        ctx.strokeStyle = '#94a3b8';
+        ctx.lineWidth = 2.4;
+        ctx.beginPath();
+        ctx.roundRect(-hw, -hh, pl.w, pl.h, 8);
+        ctx.fill();
+        ctx.stroke();
+        // Caution stripes along the spinning blade
+        ctx.fillStyle = '#f59e0b';
+        ctx.fillRect(-hw + 14, -hh + 4, 20, pl.h - 8);
+        ctx.fillRect(hw - 34, -hh + 4, 20, pl.h - 8);
+        // Central pivot hub
+        ctx.fillStyle = '#e2e8f0';
+        ctx.beginPath();
+        ctx.arc(0, 0, Math.min(11, hh + 3), 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#0f172a';
+        ctx.beginPath();
+        ctx.arc(0, 0, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (pl.kind === 'ice') {
+        const hw = pl.w * 0.5;
+        const hh = pl.h * 0.5;
+        const grad = ctx.createLinearGradient(0, -hh, 0, hh);
+        grad.addColorStop(0, '#e0f2fe');
+        grad.addColorStop(0.35, '#7dd3fc');
+        grad.addColorStop(1, '#0284c7');
+        ctx.fillStyle = grad;
+        ctx.strokeStyle = '#f0f9ff';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.roundRect(-hw, -hh, pl.w, pl.h, 6);
+        ctx.fill();
+        ctx.stroke();
+        // Glossy diagonal sheen
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
+        ctx.beginPath();
+        ctx.moveTo(-hw + 22, -hh + 2);
+        ctx.lineTo(-hw + 52, -hh + 2);
+        ctx.lineTo(-hw + 32, hh - 2);
+        ctx.lineTo(-hw + 12, hh - 2);
+        ctx.closePath();
+        ctx.fill();
+        // Subtle underside icicles
+        ctx.fillStyle = '#bae6fd';
+        for (let ix = -hw + 24; ix < hw - 20; ix += 46) {
+          ctx.beginPath();
+          ctx.moveTo(ix - 5, hh - 1);
+          ctx.lineTo(ix + 5, hh - 1);
+          ctx.lineTo(ix, hh + 9);
+          ctx.closePath();
+          ctx.fill();
+        }
+      } else if (pl.kind === 'bridge') {
+        const hw = pl.w * 0.5;
+        const hh = pl.h * 0.5;
+        const damaged = (pl.hitsTaken ?? 0) > 0;
+        ctx.fillStyle = damaged ? '#9a3412' : '#b45309';
+        ctx.strokeStyle = '#451a03';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.roundRect(-hw, -hh, pl.w, pl.h, 4);
+        ctx.fill();
+        ctx.stroke();
+        // Plank seams & rivets
+        ctx.strokeStyle = 'rgba(69, 26, 3, 0.55)';
+        ctx.lineWidth = 1.5;
+        for (let px = -hw + 28; px < hw - 14; px += 28) {
+          ctx.beginPath();
+          ctx.moveTo(px, -hh);
+          ctx.lineTo(px, hh);
+          ctx.stroke();
+        }
+        // Cracks appear once struck
+        if (damaged) {
+          ctx.strokeStyle = '#fde68a';
+          ctx.lineWidth = 2.2;
+          ctx.beginPath();
+          ctx.moveTo(-18, -hh + 1);
+          ctx.lineTo(-6, 0);
+          ctx.lineTo(8, -2);
+          ctx.lineTo(20, hh - 1);
+          ctx.stroke();
+        }
+      } else {
+        drawTerrainPlatform2D(ctx, pl.w, pl.h, pl.kind, input.theme, {
+          detached: pl.detached,
+          anchorY: pl.anchorY,
+          topY: pl.topY,
+          time: input.elapsed,
+          motionAxis: pl.motion?.axis,
+        });
+      }
       ctx.restore();
+    }
+
+    // Pressure switches (glowing trigger pads linked to bridges & explosive chains)
+    if (input.switches && input.switches.length > 0) {
+      for (let i = 0; i < input.switches.length; i++) {
+        const sw = input.switches[i];
+        ctx.save();
+        ctx.translate(sw.x, sw.y);
+        const hw = sw.w * 0.5;
+        const hh = sw.h * 0.5;
+        const triggered = Boolean(sw.triggered);
+        const pulse = triggered ? 0 : 0.75 + Math.sin(input.elapsed * 5.2) * 0.25;
+        // Metal housing
+        ctx.fillStyle = '#1e293b';
+        ctx.strokeStyle = triggered ? '#475569' : '#facc15';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.roundRect(-hw, -hh, sw.w, sw.h, 5);
+        ctx.fill();
+        ctx.stroke();
+        // Glowing trigger button cap
+        const capH = triggered ? 4 : 8;
+        ctx.fillStyle = triggered
+          ? '#64748b'
+          : sw.action === 'detonate'
+            ? '#ef4444'
+            : '#f59e0b';
+        ctx.globalAlpha = triggered ? 0.65 : pulse;
+        ctx.beginPath();
+        ctx.roundRect(-hw + 5, -hh - capH * 0.5 + 2, sw.w - 10, capH, 3);
+        ctx.fill();
+        ctx.globalAlpha = 1;
+        ctx.restore();
+      }
     }
 
     // Environmental obstacles (bouncy bumpers & iron deflector pillars)
@@ -625,7 +931,15 @@ export class Renderer2D {
     const bandPouchY =
       input.pouchY + (recoil > 0 ? Math.cos(recoilT * Math.PI * 7.5) * 6.5 * recoil : 0);
 
-    drawSlingshotBack(ctx, bandPouchX, bandPouchY, pullRatio, flexX, bandWave);
+    drawSlingshotBack(
+      ctx,
+      bandPouchX,
+      bandPouchY,
+      pullRatio,
+      flexX,
+      bandWave,
+      input.slingshotPalette,
+    );
 
     if (input.loadedBirdType) {
       ctx.save();
@@ -638,6 +952,16 @@ export class Renderer2D {
       const strainJitter =
         input.isAiming && pullRatio > 0.82 ? Math.sin(input.elapsed * 65) * 1.4 : 0;
       ctx.translate(input.pouchX + strainJitter, input.pouchY + loadedIdleBob);
+      if (input.skinAura && input.skinAura.haloColor !== 'transparent') {
+        const auraR = BIRD_META[input.loadedBirdType].radius + 10;
+        ctx.fillStyle = input.skinAura.haloColor;
+        ctx.beginPath();
+        ctx.arc(0, 0, auraR, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = input.skinAura.ringColor;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
       const aimPower = input.isAiming ? input.powerPct / 100 : 0;
       if (input.isAiming) {
         const aimAngle = Math.atan2(input.launchVy, Math.max(0.1, input.launchVx));
@@ -660,7 +984,15 @@ export class Renderer2D {
       ctx.restore();
     }
 
-    drawSlingshotFront(ctx, bandPouchX, bandPouchY, pullRatio, flexX, bandWave);
+    drawSlingshotFront(
+      ctx,
+      bandPouchX,
+      bandPouchY,
+      pullRatio,
+      flexX,
+      bandWave,
+      input.slingshotPalette,
+    );
 
     for (let i = 0; i < input.blocks.length; i++) {
       const blk = input.blocks[i];
@@ -697,9 +1029,43 @@ export class Renderer2D {
       const pig = input.pigs[i];
       if (pig.destroyed) continue;
       const laughBounce = isDefeat ? Math.abs(Math.sin(input.elapsed * 6.5 + pig.id)) * 9 : 0;
+      const isBossPig = input.bossOverlay && pig.id === input.bossOverlay.pigId;
       ctx.save();
       ctx.translate(pig.body.position.x, pig.body.position.y - laughBounce);
+      if (isBossPig && input.bossOverlay) {
+        const bo = input.bossOverlay;
+        const auraColor =
+          bo.phase === 3
+            ? 'rgba(244, 63, 94, 0.48)'
+            : bo.phase === 2
+              ? 'rgba(251, 146, 60, 0.36)'
+              : 'rgba(250, 204, 21, 0.25)';
+        const pulse = 1 + Math.sin(input.elapsed * (bo.phase === 3 ? 9 : 4.5)) * 0.08;
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(0, 0, 38 * bo.bodyScale * pulse, 0, Math.PI * 2);
+        ctx.fillStyle = auraColor;
+        ctx.fill();
+        // Attack telegraph ring filling clockwise as boss attack nears trigger
+        if (bo.attackPct > 0.02) {
+          ctx.beginPath();
+          ctx.arc(
+            0,
+            0,
+            43 * bo.bodyScale,
+            -Math.PI / 2,
+            -Math.PI / 2 + Math.PI * 2 * Math.min(1, bo.attackPct),
+          );
+          ctx.strokeStyle = bo.attackPct > 0.78 ? '#fb7185' : '#fde047';
+          ctx.lineWidth = bo.attackPct > 0.78 ? 5 : 3;
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
       ctx.rotate(pig.body.angle);
+      if (isBossPig && input.bossOverlay) {
+        ctx.scale(input.bossOverlay.bodyScale, input.bossOverlay.bodyScale);
+      }
       drawPig2D(
         ctx,
         pig.type,
@@ -711,6 +1077,35 @@ export class Renderer2D {
         pig.id * 1.1,
         isDefeat,
       );
+      if (isBossPig && input.bossOverlay) {
+        const bo = input.bossOverlay;
+        // Draw glowing weak-point reticle in local body space (unscaled)
+        ctx.scale(1 / bo.bodyScale, 1 / bo.bodyScale);
+        const wpPulse = 1 + Math.sin(input.elapsed * 7.5) * 0.16;
+        ctx.save();
+        ctx.translate(bo.weakPointOffsetX, bo.weakPointOffsetY);
+        ctx.beginPath();
+        ctx.arc(0, 0, 12 * wpPulse, 0, Math.PI * 2);
+        ctx.fillStyle = bo.weakPointColor;
+        ctx.globalAlpha = 0.28;
+        ctx.fill();
+        ctx.globalAlpha = 0.95;
+        ctx.lineWidth = 2.6;
+        ctx.strokeStyle = bo.weakPointColor;
+        ctx.beginPath();
+        ctx.arc(0, 0, 11 * wpPulse, 0, Math.PI * 2);
+        ctx.stroke();
+        // Crisp center diamond glint
+        ctx.beginPath();
+        ctx.moveTo(0, -6);
+        ctx.lineTo(6, 0);
+        ctx.lineTo(0, 6);
+        ctx.lineTo(-6, 0);
+        ctx.closePath();
+        ctx.fillStyle = '#ffffff';
+        ctx.fill();
+        ctx.restore();
+      }
       ctx.restore();
     }
 
@@ -774,6 +1169,40 @@ export class Renderer2D {
 
     particles.renderRings(ctx);
     particles.renderParticles(ctx);
+
+    // Animated shot replay marker & luminous recorded trail
+    if (input.activeReplay) {
+      const { shot, tSec } = input.activeReplay;
+      const pts = shot.points;
+      const pos = sampleReplayPositionAtTime(pts, tSec);
+      if (pos && pts.length > 1) {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(250, 204, 21, 0.72)';
+        ctx.lineWidth = 3.5;
+        ctx.setLineDash([6, 6]);
+        ctx.beginPath();
+        ctx.moveTo(pts[0].x, pts[0].y);
+        for (let i = 1; i < pts.length; i++) {
+          ctx.lineTo(pts[i].x, pts[i].y);
+        }
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Glowing replay halo & bird token
+        ctx.fillStyle = 'rgba(250, 204, 21, 0.28)';
+        ctx.beginPath();
+        ctx.arc(pos.x, pos.y, 22, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = BIRD_META[shot.bird].color;
+        ctx.strokeStyle = '#fde047';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(pos.x, pos.y, 12, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
 
     // Subtle first-time pull-back ghost arrow directly on the slingshot
     if (input.showPullGuide && input.phase === 'aiming' && !input.isAiming && input.loadedBirdType) {

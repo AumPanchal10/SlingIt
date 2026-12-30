@@ -135,13 +135,64 @@ export interface LevelDef {
   starThresholds: [number, number, number];
 }
 
+export type ChallengeType =
+  | 'classic'
+  | 'one_bird'
+  | 'limited_ability'
+  | 'destruction'
+  | 'accuracy'
+  | 'score'
+  | 'time_trial';
+
 export interface ChallengeVariantDef {
+  id?: string;
+  type?: ChallengeType;
   label: string;
   restrictionText: string;
   birdLimit: number;
   abilityLimit: number;
   reward: number;
+  targetPct?: number;
+  targetScore?: number;
+  timeLimitSec?: number;
 }
+
+export interface LevelChallengeRecord {
+  completed: boolean;
+  bestScore: number;
+  bestValue?: number;
+  attempts: number;
+}
+
+export interface CharacterMasteryStats {
+  launches: number;
+  abilitiesUsed: number;
+  blocksDestroyed: number;
+  pigsEliminated: number;
+  bestScoreContribution: number;
+}
+
+export type CosmeticId =
+  | 'classic'
+  | 'meadow_gold'
+  | 'canyon_ember'
+  | 'alpine_frost'
+  | 'star_crown'
+  | 'master_trail';
+
+export type AchievementId =
+  | 'first_launch'
+  | 'perfect_shot'
+  | 'demolition_expert'
+  | 'chain_master'
+  | 'three_star_collector'
+  | 'ability_specialist'
+  | 'challenge_seeker'
+  | 'speed_runner'
+  | 'one_bird_wonder'
+  | 'meadow_conqueror'
+  | 'canyon_conqueror'
+  | 'campaign_champion';
 
 export interface HandInputState {
   hasHand: boolean;
@@ -418,9 +469,14 @@ export interface GameHudSnapshot {
   shotsHit?: number;
   shotsFired?: number;
   challengeMode?: boolean;
+  challengeType?: ChallengeType;
   challengeLabel?: string;
+  challengeTargetLabel?: string;
   challengeReward?: number;
   challengeComplete?: boolean;
+  challengeObjectiveMet?: boolean;
+  challengeFailedReason?: string;
+  challengeTimeLeftSec?: number;
   bonusObjective?: {
     label: string;
     achieved: boolean;
@@ -441,6 +497,7 @@ export interface LevelProgress {
   attempts?: number;
   challengeComplete?: boolean;
   challengeBestScore?: number;
+  challenges?: Partial<Record<ChallengeType, LevelChallengeRecord>>;
 }
 
 export const WORLD_2D = {

@@ -1,6 +1,8 @@
 import type Matter from 'matter-js';
+import type { AchievementDef } from './achievements';
 import { soundEngine } from './audio';
 import { BirdAbilitySystem } from './BirdAbilitySystem';
+import { getChallengeByType } from './campaign';
 import {
   CollisionSystem,
   type ActiveBirdEntity,
@@ -12,8 +14,10 @@ import { GameStateManager } from './GameStateManager';
 import { InputController } from './InputController';
 import { ParticleSystem, type ParticlePoolStats } from './ParticleSystem';
 import { PhysicsController } from './PhysicsController';
-import { dedupeBirdSquad, getChallengeVariant } from './levels';
+import { dedupeBirdSquad } from './levels';
 import { computeBlockMaxHp } from './materials';
+import { COSMETIC_REWARDS } from './mastery';
+import { loadSaveData, recordBirdShotProgress } from './persistence';
 import { Renderer2D } from './SceneRenderer2D';
 import {
   GRAPHICS_CONFIG,
@@ -29,6 +33,8 @@ import {
   type BirdType,
   type BlockMaterial,
   type BlockShape,
+  type ChallengeType,
+  type CosmeticId,
   type GameHudSnapshot,
   type GamePhase,
   type HandInputState,
@@ -116,6 +122,18 @@ export class FeatherFling2DEngine {
   private currentShotCounted = false;
   private shotsHit = 0;
   private challengeMode = false;
+  private challengeType: ChallengeType = 'classic';
+  private challengeElapsedSec = 0;
+  private challengeObjectiveMet: boolean | undefined = undefined;
+  private challengeFailedReason = '';
+  private shotBirdType: BirdType | null = null;
+  private shotBlocksStart = 0;
+  private shotPigsStart = 0;
+  private shotBlastsStart = 0;
+  private shotScoreStart = 0;
+  private shotMasteryFlushed = true;
+  private selectedCosmetic: CosmeticId = 'classic';
+  private onAchievementsUnlocked: ((items: AchievementDef[]) => void) | null = null;
   private currentShotMaxX = 0;
   private shotFeedback = '';
   private abilityFeedbackTimer = 0;
@@ -249,6 +267,14 @@ export class FeatherFling2DEngine {
 
   public setShowPullGuide(show: boolean): void {
     this.showPullGuide = show;
+  }
+
+  public setOnAchievementsUnlocked(cb: ((items: AchievementDef[]) => void) | null): void {
+    this.onAchievementsUnlocked = cb;
+  }
+
+  public setSelectedCosmetic(cosmeticId: CosmeticId): void {
+    this.selectedCosmetic = cosmeticId;
   }
 
   private pulseHaptic(durationMs: number): void {
@@ -447,11 +473,19 @@ export class FeatherFling2DEngine {
     targetPhase: GamePhase = 'intro',
     customBirds?: BirdType[] | null,
     challengeMode = false,
+    challengeType: ChallengeType = 'classic',
   ): void {
     this.clearLevel();
     const def = this.state.loadLevelState(levelId, targetPhase);
+    this.selectedCosmetic = loadSaveData().selectedCosmetic;
     this.challengeMode = challengeMode;
-    const challenge = getChallengeVariant(def);
+    this.challengeType = challengeMode ? challengeType : 'classic';
+    this.challengeElapsedSec = 0;
+    this.challengeObjectiveMet = undefined;
+    this.challengeFailedReason = '';
+    this.shotBirdType = null;
+    this.shotMasteryFlushed = true;
+    const challenge = getChallengeByType(def, this.challengeType);
     const maxBirds = challengeMode ? challenge.birdLimit : def.birds.length;
     soundEngine.setTheme(def.theme);
     if (customBirds && customBirds.length > 0) {
@@ -575,27 +609,44 @@ export class FeatherFling2DEngine {
     this.input.centerPouch();
   }
 
-  public startGame(levelId?: number, customBirds?: BirdType[], challengeMode = false): void {
+  public startGame(
+    levelId?: number,
+    customBirds?: BirdType[],
+    challengeMode = false,
+    challengeType: ChallengeType = 'classic',
+  ): void {
     soundEngine.unlock();
-    this.loadLevel(levelId ?? this.state.level.id, 'intro', customBirds ?? null, challengeMode);
+    this.loadLevel(
+      levelId ?? this.state.level.id,
+      'intro',
+      customBirds ?? null,
+      challengeMode,
+      challengeType,
+    );
     soundEngine.startMusic();
   }
 
-  public startChallengeLevel(levelId?: number): void {
+  public startChallengeLevel(levelId?: number, challengeType: ChallengeType = 'classic'): void {
     soundEngine.unlock();
-    this.loadLevel(levelId ?? this.state.level.id, 'aiming', null, true);
+    this.loadLevel(levelId ?? this.state.level.id, 'aiming', null, true, challengeType);
     soundEngine.startMusic();
   }
 
   public restartLevel(): void {
     soundEngine.unlock();
-    this.loadLevel(this.state.level.id, 'aiming', this.activeSquadOverride, this.challengeMode);
+    this.loadLevel(
+      this.state.level.id,
+      'aiming',
+      this.activeSquadOverride,
+      this.challengeMode,
+      this.challengeType,
+    );
     soundEngine.startMusic();
   }
 
   public nextLevel(): void {
     soundEngine.unlock();
-    this.loadLevel(this.state.getNextLevelId(), 'intro', null, false);
+    this.loadLevel(this.state.getNextLevelId(), 'intro', null, false, 'classic');
     soundEngine.startMusic();
   }
 
@@ -666,6 +717,12 @@ export class FeatherFling2DEngine {
     this.currentShotHitTnt = false;
     this.currentShotAbilityUsed = false;
     this.currentShotCounted = false;
+    this.shotBirdType = type;
+    this.shotBlocksStart = this.countDestroyedBlocks();
+    this.shotPigsStart = this.pigs.length - this.countAlivePigs();
+    this.shotBlastsStart = this.blastsTriggered;
+    this.shotScoreStart = this.state.score;
+    this.shotMasteryFlushed = false;
     this.currentShotMaxX = this.input.pouchX;
     this.predictedTarget = 'none';
     this.abilityFeedbackTimer = 0;
@@ -715,9 +772,35 @@ export class FeatherFling2DEngine {
 
   private getActiveAbilityLimit(): number | undefined {
     if (this.challengeMode) {
-      return getChallengeVariant(this.state.level).abilityLimit;
+      return getChallengeByType(this.state.level, this.challengeType).abilityLimit;
     }
     return this.state.level.abilityLimit;
+  }
+
+  private flushShotMastery(): void {
+    if (this.shotMasteryFlushed || !this.shotBirdType) return;
+    this.shotMasteryFlushed = true;
+    const blocksDestroyed = Math.max(0, this.countDestroyedBlocks() - this.shotBlocksStart);
+    const pigsEliminated = Math.max(
+      0,
+      this.pigs.length - this.countAlivePigs() - this.shotPigsStart,
+    );
+    const blasts = Math.max(0, this.blastsTriggered - this.shotBlastsStart);
+    const scoreContrib = Math.max(0, this.state.score - this.shotScoreStart);
+    const { newlyUnlocked } = recordBirdShotProgress(
+      this.shotBirdType,
+      {
+        launches: 1,
+        abilitiesUsed: this.currentShotAbilityUsed ? 1 : 0,
+        blocksDestroyed,
+        pigsEliminated,
+        bestScoreContribution: scoreContrib,
+      },
+      { blasts, peakCombo: this.peakCombo },
+    );
+    if (newlyUnlocked.length > 0 && this.onAchievementsUnlocked) {
+      this.onAchievementsUnlocked(newlyUnlocked);
+    }
   }
 
   private recordCurrentShotAccuracy(): void {
@@ -1110,11 +1193,20 @@ export class FeatherFling2DEngine {
           (b.type === 'terence' && b.abilityUsed ? 6 : 3.5) +
           (this.particles.trailDots.length % 2) * 2.5;
         const moveAngle = Math.atan2(b.body.velocity.y, b.body.velocity.x);
+        const cosmeticDef =
+          this.selectedCosmetic !== 'classic'
+            ? COSMETIC_REWARDS.find((c) => c.id === this.selectedCosmetic)
+            : undefined;
+        const dotColor = cosmeticDef
+          ? this.particles.trailDots.length % 2 === 0
+            ? cosmeticDef.accentColor
+            : cosmeticDef.secondaryColor
+          : this.abilities.getTrailColor(b);
         this.particles.pushTrailDot(
           b.body.position.x,
           b.body.position.y,
           r,
-          this.abilities.getTrailColor(b),
+          dotColor,
           this.abilities.getTrailStyle(b),
           moveAngle,
         );
@@ -1130,6 +1222,32 @@ export class FeatherFling2DEngine {
     }
 
     this.particles.update(simDt, rawDt, this.worldToScreenX, this.worldToScreenY);
+
+    // Track active Time Trial challenge clock
+    if (
+      this.challengeMode &&
+      this.challengeType === 'time_trial' &&
+      (this.state.phase === 'aiming' ||
+        this.state.phase === 'launched' ||
+        this.state.phase === 'settling')
+    ) {
+      const challengeDef = getChallengeByType(this.state.level, 'time_trial');
+      const limitSec = challengeDef.timeLimitSec ?? 45;
+      this.challengeElapsedSec += rawDt;
+      if (this.challengeElapsedSec >= limitSec && this.countAlivePigs() > 0) {
+        this.challengeElapsedSec = limitSec;
+        this.challengeObjectiveMet = false;
+        this.challengeFailedReason = `Time limit expired (${limitSec}s)`;
+        this.flushShotMastery();
+        this.saveLastShotGhost();
+        this.evaluateShotFeedback(this.activeBird?.type ?? null);
+        this.state.markFailed();
+        soundEngine.playFail();
+        soundEngine.playPigLaugh();
+        this.pushHud(true);
+        return;
+      }
+    }
 
     // Win/Lose/Next-bird state transitions
     if (this.state.phase === 'launched' || this.state.phase === 'settling') {
@@ -1178,6 +1296,7 @@ export class FeatherFling2DEngine {
       if (outcome === 'victory') {
         this.finishVictory();
       } else if (outcome === 'next_bird') {
+        this.flushShotMastery();
         this.saveLastShotGhost();
         this.evaluateShotFeedback(this.activeBird?.type ?? null);
         if (this.activeBird && this.activeBird.visible) {
@@ -1192,6 +1311,7 @@ export class FeatherFling2DEngine {
         this.state.phase = 'aiming';
         this.pushHud(true);
       } else if (outcome === 'failed') {
+        this.flushShotMastery();
         this.saveLastShotGhost();
         this.evaluateShotFeedback(this.activeBird?.type ?? null);
         this.state.markFailed();
@@ -1308,11 +1428,12 @@ export class FeatherFling2DEngine {
 
   private finishVictory(): void {
     this.recordCurrentShotAccuracy();
+    this.flushShotMastery();
     const bonusBirds = this.birdsQueue.length + (this.loadedBirdType ? 1 : 0);
     const bonusStatus = this.evaluateBonusObjective(bonusBirds);
     const bonusComplete = Boolean(bonusStatus?.achieved);
     const bonusReward = bonusComplete ? (bonusStatus?.reward ?? 0) : 0;
-    const challenge = getChallengeVariant(this.state.level);
+    const challenge = getChallengeByType(this.state.level, this.challengeType);
     const challengeReward = this.challengeMode ? challenge.reward : 0;
     const destructionPct =
       this.blocks.length > 0
@@ -1328,10 +1449,19 @@ export class FeatherFling2DEngine {
       {
         ...(accuracyPct !== undefined ? { accuracyPct } : {}),
         challengeMode: this.challengeMode,
+        challengeType: this.challengeType,
         challengeReward,
+        abilitiesUsed: this.abilitiesUsed,
+        challengeElapsedSec: this.challengeElapsedSec,
       },
     );
     if (result.alreadyVictory) return;
+
+    this.challengeObjectiveMet = result.challengeObjectiveMet;
+    this.challengeFailedReason = result.challengeFailedReason ?? '';
+    if (result.newlyUnlockedAchievements.length > 0 && this.onAchievementsUnlocked) {
+      this.onAchievementsUnlocked(result.newlyUnlockedAchievements);
+    }
 
     // Celebratory particle burst + golden shockwave ring over the cleared fort
     const cx = 1020;
@@ -1416,8 +1546,12 @@ export class FeatherFling2DEngine {
     const activeBird =
       this.state.phase === 'launched' ? (this.activeBird?.type ?? null) : this.loadedBirdType;
     const abilityLimit = this.getActiveAbilityLimit();
-    const challenge = getChallengeVariant(this.state.level);
+    const challenge = getChallengeByType(this.state.level, this.challengeType);
     const challengeReward = this.challengeMode ? challenge.reward : 0;
+    const challengeTimeLeftSec =
+      this.challengeMode && this.challengeType === 'time_trial'
+        ? Math.max(0, Math.ceil((challenge.timeLimitSec ?? 45) - this.challengeElapsedSec))
+        : undefined;
     const accuracyPct = this.getAccuracyPct();
     const abilityLimitReached = abilityLimit !== undefined && this.abilitiesUsed >= abilityLimit;
     const abilityReady =
@@ -1490,8 +1624,12 @@ export class FeatherFling2DEngine {
       prev.shotsHit === this.shotsHit &&
       prev.shotsFired === this.birdsUsed &&
       prev.challengeMode === this.challengeMode &&
+      prev.challengeType === this.challengeType &&
       prev.challengeReward === challengeReward &&
       prev.challengeComplete === this.state.challengeComplete &&
+      prev.challengeObjectiveMet === this.challengeObjectiveMet &&
+      prev.challengeFailedReason === this.challengeFailedReason &&
+      prev.challengeTimeLeftSec === challengeTimeLeftSec &&
       prev.predictedTarget === this.predictedTarget &&
       prev.shotFeedback === this.shotFeedback &&
       prev.precisionAim === this.precisionAim &&
@@ -1580,9 +1718,14 @@ export class FeatherFling2DEngine {
       shotsHit: this.shotsHit,
       shotsFired: this.birdsUsed,
       challengeMode: this.challengeMode,
+      challengeType: this.challengeType,
       challengeLabel: challenge.label,
+      challengeTargetLabel: challenge.restrictionText,
       challengeReward,
       challengeComplete: this.state.challengeComplete,
+      challengeObjectiveMet: this.challengeObjectiveMet,
+      challengeFailedReason: this.challengeFailedReason || undefined,
+      challengeTimeLeftSec,
       predictedTarget: this.predictedTarget,
       shotFeedback: this.shotFeedback,
       abilityState,

@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import {
   Award,
+  Clock,
   Crosshair,
   Flame,
   Grid2x2,
@@ -382,6 +383,21 @@ export function GameHud({
                 <span className="truncate max-w-[165px] sm:max-w-none text-amber-200/90 font-semibold">
                   {hud.mechanicTag}
                 </span>
+              )}
+              {hud.challengeMode && hud.challengeTimeLeftSec !== undefined && (
+                <>
+                  <span aria-hidden="true" className="text-white/25">
+                    ·
+                  </span>
+                  <span
+                    className={`inline-flex items-center gap-1 font-bold tabular-nums ${
+                      hud.challengeTimeLeftSec <= 10 ? 'text-rose-300' : 'text-amber-300'
+                    }`}
+                  >
+                    <Clock className="h-3 w-3 shrink-0" />
+                    <span>{hud.challengeTimeLeftSec}s left</span>
+                  </span>
+                </>
               )}
               {abilityLimit !== undefined && (
                 <>
@@ -1009,14 +1025,35 @@ export function GameHud({
                       </span>
                     </div>
                   )}
-                  {hud.challengeMode && challengeBonusScore > 0 && (
-                    <div className="flex items-center justify-between text-slate-300">
-                      <span className="inline-flex items-center gap-1.5">
-                        <Flame className="h-4 w-4 text-rose-300" />
-                        <span>Challenge Clear</span>
+                  {hud.challengeMode && (
+                    <div className="flex items-center justify-between gap-2 text-slate-300">
+                      <span className="inline-flex min-w-0 items-center gap-1.5">
+                        <Flame
+                          className={`h-4 w-4 shrink-0 ${
+                            hud.challengeObjectiveMet === false
+                              ? 'text-slate-500'
+                              : 'text-rose-300'
+                          }`}
+                        />
+                        <span
+                          className="truncate"
+                          title={hud.challengeLabel || 'Challenge Clear'}
+                        >
+                          {hud.challengeObjectiveMet === false
+                            ? hud.challengeLabel || 'Challenge Missed'
+                            : 'Challenge Clear'}
+                        </span>
                       </span>
-                      <span className="font-semibold text-rose-300">
-                        +{displayedChallengeBonus.toLocaleString()}
+                      <span
+                        className={`shrink-0 font-semibold ${
+                          hud.challengeObjectiveMet === false
+                            ? 'text-rose-300'
+                            : 'text-emerald-300'
+                        }`}
+                      >
+                        {hud.challengeObjectiveMet === false
+                          ? hud.challengeFailedReason || 'Missed'
+                          : `+${displayedChallengeBonus.toLocaleString()}`}
                       </span>
                     </div>
                   )}
@@ -1088,6 +1125,15 @@ export function GameHud({
                             ? `${hud.bonusObjective.progressText} · Incomplete`
                             : 'Incomplete'}
                       </span>
+                    </div>
+                  )}
+                  {hud.challengeMode && hud.challengeFailedReason && (
+                    <div className="flex items-center justify-between gap-2 border-t border-rose-400/20 pt-2 text-xs text-rose-300">
+                      <span className="inline-flex items-center gap-1.5 font-semibold">
+                        <Flame className="h-3.5 w-3.5 shrink-0" />
+                        <span>Challenge Failed</span>
+                      </span>
+                      <span className="truncate font-medium">{hud.challengeFailedReason}</span>
                     </div>
                   )}
                 </div>

@@ -94,7 +94,7 @@ test.describe('FeatherFling 2D browser gameplay', () => {
     await page.goto('/');
     await page.getByRole('button', { name: /^levels$/i }).click();
 
-    await expect(page.getByRole('heading', { name: /select level/i })).toBeVisible();
+    await expect(page.getByRole('heading', { name: /campaign map/i })).toBeVisible();
     await page.getByRole('tab', { name: 'Canyon' }).click();
 
     await expect(page.getByText('Redrock Span')).toBeVisible();
@@ -442,5 +442,111 @@ test.describe('FeatherFling 2D browser gameplay', () => {
     await expect(page.getByText(/4\/4/)).toBeVisible();
     expect(errors).toEqual([]);
   });
+
+  test('navigates Campaign Map chapters, toggles Map/Grid view, and launches a Time Trial challenge', async ({
+    page,
+  }) => {
+    await mockCameraDenied(page);
+    await page.addInitScript(() => {
+      window.localStorage.setItem('featherfling2d_tutorial_v1', 'done');
+    });
+
+    await page.goto('/');
+    await page.getByRole('button', { name: /^levels$/i }).click();
+
+    // Default Map view shows the 3 biome chapters
+    await expect(page.getByRole('heading', { name: /campaign map/i })).toBeVisible();
+    await expect(page.getByText('Sunlit Meadow')).toBeVisible();
+    await expect(page.getByText('Redrock Canyon')).toBeVisible();
+    await expect(page.getByText('Frostspire Peaks')).toBeVisible();
+
+    // Toggle to Grid view and back to Map
+    await page.getByRole('button', { name: /^grid$/i }).click();
+    await expect(page.getByRole('heading', { name: /select level/i })).toBeVisible();
+    await page.getByRole('button', { name: /^map$/i }).click();
+    await expect(page.getByRole('heading', { name: /campaign map/i })).toBeVisible();
+
+    // Open Level 1 Character Select -> Challenge -> Time Trial
+    await page.getByRole('button', { name: /meadow outpost/i }).click();
+    await page.getByRole('button', { name: /^challenge$/i }).click();
+    await expect(page.getByRole('radiogroup', { name: /challenge variants/i })).toBeVisible();
+    await page.getByRole('radio', { name: /time trial/i }).click();
+    await page.getByRole('button', { name: /launch challenge/i }).click();
+
+    // Countdown timer should appear in HUD during active Time Trial
+    await expect(page.getByText(/s left/i)).toBeVisible({ timeout: 6000 });
+  });
+
+  test('opens Progress Hub tabs, equips unlocked cosmetic trail, restores focus, and persists across reload', async ({
+    page,
+  }) => {
+    await mockCameraDenied(page);
+    await page.addInitScript(() => {
+      window.localStorage.setItem(
+        'featherfling2d_save_v2',
+        JSON.stringify({
+          version: 2,
+          levels: {
+            '1': { stars: 3, bestScore: 20000, completed: true, rank: 'S' },
+            '2': { stars: 3, bestScore: 24000, completed: true, rank: 'S' },
+            '3': { stars: 3, bestScore: 23000, completed: true, rank: 'S' },
+            '4': { stars: 3, bestScore: 22000, completed: true, rank: 'S' },
+          },
+          mastery: {
+            red: {
+              launches: 5,
+              abilitiesUsed: 2,
+              blocksDestroyed: 8,
+              pigsEliminated: 3,
+              bestScoreContribution: 9000,
+            },
+          },
+          achievements: { meadow_conqueror: { unlockedAt: 1000 } },
+          stats: {
+            totalLaunches: 5,
+            totalAbilities: 2,
+            totalBlocksDestroyed: 8,
+            totalPigsEliminated: 3,
+            totalBlasts: 1,
+            bestSingleRunCombo: 2,
+          },
+          selectedCosmetic: 'classic',
+          unlockedCosmetics: ['classic', 'meadow_gold'],
+        }),
+      );
+    });
+
+    await page.goto('/');
+    const progressBtn = page.getByRole('button', { name: /open campaign progress/i });
+    await progressBtn.click();
+
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByText('Crimson')).toBeVisible();
+    await expect(dialog.getByText('9,000')).toBeVisible();
+
+    await dialog.getByRole('tab', { name: /achievements/i }).click();
+    await expect(dialog.getByText('Meadow Conqueror')).toBeVisible();
+
+    await dialog.getByRole('tab', { name: /rewards/i }).click();
+    await dialog.getByRole('button', { name: /equip trail/i }).click();
+    await expect(dialog.getByRole('button', { name: /equipped/i })).toHaveCount(1);
+
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect(progressBtn).toBeFocused();
+
+    // Verify cosmetic selection survives reload
+    await page.reload();
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const raw = window.localStorage.getItem('featherfling2d_save_v2');
+          return raw ? (JSON.parse(raw) as { selectedCosmetic?: string }).selectedCosmetic : null;
+        }),
+      )
+      .toBe('meadow_gold');
+  });
 });
+
 

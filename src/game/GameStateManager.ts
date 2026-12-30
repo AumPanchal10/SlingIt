@@ -1,5 +1,8 @@
-import { LEVELS, computeLevelRank, loadProgress, saveLevelProgress } from './levels';
-import type { GamePhase, LevelDef, LevelRank } from './types';
+import type { AchievementDef } from './achievements';
+import { evaluateChallengeOutcome, getChallengeByType } from './campaign';
+import { LEVELS, computeLevelRank, loadProgress } from './levels';
+import { loadSaveData, saveCampaignOrChallengeResult } from './persistence';
+import type { ChallengeType, GamePhase, LevelDef, LevelRank } from './types';
 
 export type ShotEvaluationOutcome = 'continue' | 'victory' | 'next_bird' | 'failed';
 export type IntroStage = 'pan_fort' | 'pan_back' | 'done';
@@ -34,8 +37,8 @@ export class GameStateManager {
     const def = LEVELS.find((l) => l.id === levelId) ?? LEVELS[0];
     this.level = def;
 
-    const progress = loadProgress();
-    const entry = progress[def.id];
+    const saveData = loadSaveData();
+    const entry = saveData.levels[def.id] ?? loadProgress()[def.id];
     this.bestScore = entry?.bestScore ?? 0;
     this.previousBest = this.bestScore;
     this.bestDestructionPct = entry?.bestDestructionPct ?? 0;
@@ -161,7 +164,10 @@ export class GameStateManager {
     opts?: {
       accuracyPct?: number;
       challengeMode?: boolean;
+      challengeType?: ChallengeType;
       challengeReward?: number;
+      abilitiesUsed?: number;
+      challengeElapsedSec?: number;
     },
   ): {
     alreadyVictory: boolean;
@@ -169,6 +175,9 @@ export class GameStateManager {
     isNewBest: boolean;
     bestScore: number;
     rank: LevelRank;
+    challengeObjectiveMet?: boolean;
+    challengeFailedReason?: string;
+    newlyUnlockedAchievements: AchievementDef[];
   } {
     if (this.phase === 'victory') {
       return {
@@ -177,6 +186,7 @@ export class GameStateManager {
         isNewBest: this.isNewBest,
         bestScore: this.bestScore,
         rank: this.lastRank,
+        newlyUnlockedAchievements: [],
       };
     }
 
@@ -187,9 +197,32 @@ export class GameStateManager {
       this.score += bonusReward;
     }
     const baseScore = this.score;
-    const challengeReward = opts?.challengeMode ? Math.max(0, opts.challengeReward ?? 0) : 0;
-    if (challengeReward > 0) {
-      this.score += challengeReward;
+
+    let challengeObjectiveMet: boolean | undefined;
+    let challengeFailedReason = '';
+    let challengeReward = 0;
+    let challengeMetricValue: number | undefined;
+    const challengeType: ChallengeType = opts?.challengeType ?? 'classic';
+
+    if (opts?.challengeMode) {
+      const challengeDef = getChallengeByType(this.level, challengeType);
+      const evaluation = evaluateChallengeOutcome(challengeDef, {
+        birdsUsed,
+        abilitiesUsed: opts.abilitiesUsed ?? 0,
+        destructionPct,
+        accuracyPct: opts.accuracyPct ?? 0,
+        baseScore,
+        elapsedSec: opts.challengeElapsedSec ?? 0,
+      });
+      challengeObjectiveMet = evaluation.achieved;
+      challengeFailedReason = evaluation.reason ?? '';
+      challengeMetricValue = evaluation.metricValue;
+      challengeReward = evaluation.achieved
+        ? Math.max(0, opts.challengeReward ?? challengeDef.reward)
+        : 0;
+      if (challengeReward > 0) {
+        this.score += challengeReward;
+      }
     }
 
     const [t1, t2, t3] = this.level.starThresholds;
@@ -209,7 +242,7 @@ export class GameStateManager {
     const prevBest = this.bestScore;
     this.previousBest = prevBest;
     this.isNewBest = scoredForProgress > prevBest && scoredForProgress > 0;
-    const saved = saveLevelProgress(
+    const { save, newlyUnlocked } = saveCampaignOrChallengeResult(
       this.level.id,
       this.starsEarned,
       this.score,
@@ -219,10 +252,19 @@ export class GameStateManager {
         ...(opts?.accuracyPct !== undefined ? { accuracyPct: opts.accuracyPct } : {}),
         birdsUsed: birdsUsed >= 1 ? birdsUsed : undefined,
         rank,
-        ...(opts?.challengeMode ? { challengeComplete: true, baseScore } : {}),
+        ...(opts?.challengeMode
+          ? { challengeComplete: Boolean(challengeObjectiveMet), baseScore }
+          : {}),
       },
+      opts?.challengeMode
+        ? {
+            type: challengeType,
+            completed: Boolean(challengeObjectiveMet),
+            metricValue: challengeMetricValue,
+          }
+        : undefined,
     );
-    const entry = saved[this.level.id];
+    const entry = save.levels[this.level.id];
     this.bestScore = entry?.bestScore ?? baseScore;
     this.bestRank = entry?.rank ?? rank;
     this.bestDestructionPct = entry?.bestDestructionPct ?? destructionPct;
@@ -238,6 +280,9 @@ export class GameStateManager {
       isNewBest: this.isNewBest,
       bestScore: this.bestScore,
       rank,
+      ...(challengeObjectiveMet !== undefined ? { challengeObjectiveMet } : {}),
+      ...(challengeFailedReason ? { challengeFailedReason } : {}),
+      newlyUnlockedAchievements: newlyUnlocked,
     };
   }
 

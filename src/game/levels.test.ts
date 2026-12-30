@@ -378,6 +378,7 @@ describe('level progress & unlock rules', () => {
   it('explains why each mastery rank was awarded and how to reach the next tier', () => {
     const sRank = getRankBreakdown(3, true, 88, 92);
     expect(sRank.rank).toBe('S');
+    expect(sRank.criteriaScope).toBe('achieved');
     expect(sRank.summary).toContain('3 stars');
     expect(sRank.summary).toContain('bonus goal');
     expect(sRank.summary).toContain('88% destruction');
@@ -385,27 +386,106 @@ describe('level progress & unlock rules', () => {
     expect(sRank.nextHint).toBeNull();
     expect(sRank.criteria.every((c) => c.met)).toBe(true);
 
-    const aRank = getRankBreakdown(3, false, 70, 80);
-    expect(aRank.rank).toBe('A');
-    expect(aRank.summary).toBe('3 stars earned');
-    expect(aRank.nextHint).toContain('S Rank');
-    expect(aRank.criteria.find((c) => c.id === 'stars')?.met).toBe(true);
-    expect(aRank.criteria.find((c) => c.id === 'bonus')?.met).toBe(false);
-    expect(aRank.criteria.find((c) => c.id === 'destruction')?.detail).toBe('70% / 85%');
-    expect(aRank.criteria.find((c) => c.id === 'accuracy')?.detail).toBe('80% / 90%');
+    // 3-star A rank shows S-rank targets for promotion
+    const aFromStars = getRankBreakdown(3, false, 70, 80);
+    expect(aFromStars.rank).toBe('A');
+    expect(aFromStars.criteriaScope).toBe('next');
+    expect(aFromStars.summary).toBe('3 stars earned');
+    expect(aFromStars.nextHint).toContain('S Rank');
+    expect(aFromStars.criteria.find((c) => c.id === 'stars')?.met).toBe(true);
+    expect(aFromStars.criteria.find((c) => c.id === 'bonus')?.met).toBe(false);
+    expect(aFromStars.criteria.find((c) => c.id === 'destruction')?.detail).toBe('70% / 85%');
+    expect(aFromStars.criteria.find((c) => c.id === 'accuracy')?.detail).toBe('80% / 90%');
 
-    const bRank = getRankBreakdown(1, false, 64, 50);
-    expect(bRank.rank).toBe('B');
-    expect(bRank.summary).toContain('64% destruction');
-    expect(bRank.nextHint).toContain('A Rank');
+    // 2-star A rank earned via 78% destruction marks 75% threshold as met
+    const aFromDestruction = getRankBreakdown(2, false, 78, 40);
+    expect(aFromDestruction.rank).toBe('A');
+    expect(aFromDestruction.criteriaScope).toBe('achieved');
+    expect(aFromDestruction.summary).toBe('2 stars + 78% destruction');
+    expect(aFromDestruction.criteria.find((c) => c.id === 'stars')).toMatchObject({
+      met: true,
+      detail: '2/2 stars',
+    });
+    expect(aFromDestruction.criteria.find((c) => c.id === 'destruction')).toMatchObject({
+      met: true,
+      detail: '78% / 75%',
+    });
+    expect(aFromDestruction.criteria.find((c) => c.id === 'accuracy')).toMatchObject({
+      met: false,
+      detail: '40% / 80%',
+    });
+    expect(aFromDestruction.nextHint).toContain('85% destruction');
+
+    // 2-star A rank earned via 82% accuracy marks 80% threshold as met
+    const aFromAccuracy = getRankBreakdown(2, false, 45, 82);
+    expect(aFromAccuracy.rank).toBe('A');
+    expect(aFromAccuracy.criteriaScope).toBe('achieved');
+    expect(aFromAccuracy.summary).toBe('2 stars + 82% accuracy');
+    expect(aFromAccuracy.criteria.find((c) => c.id === 'destruction')).toMatchObject({
+      met: false,
+      detail: '45% / 75%',
+    });
+    expect(aFromAccuracy.criteria.find((c) => c.id === 'accuracy')).toMatchObject({
+      met: true,
+      detail: '82% / 80%',
+    });
+
+    // 2-star B rank shows next-tier A-rank destruction/accuracy targets
+    const bFromStars = getRankBreakdown(2, false, 60, 70);
+    expect(bFromStars.rank).toBe('B');
+    expect(bFromStars.criteriaScope).toBe('next');
+    expect(bFromStars.summary).toBe('2 stars earned');
+    expect(bFromStars.criteria.find((c) => c.id === 'destruction')?.detail).toBe('60% / 75%');
+    expect(bFromStars.criteria.find((c) => c.id === 'accuracy')?.detail).toBe('70% / 80%');
+    expect(bFromStars.nextHint).toContain('A Rank');
+
+    // 1-star B rank earned via 64% destruction marks 60% threshold as met
+    const bFromDestruction = getRankBreakdown(1, false, 64, 50);
+    expect(bFromDestruction.rank).toBe('B');
+    expect(bFromDestruction.criteriaScope).toBe('achieved');
+    expect(bFromDestruction.summary).toContain('64% destruction');
+    expect(bFromDestruction.criteria.find((c) => c.id === 'stars')).toMatchObject({
+      met: true,
+      detail: '1/1 star',
+    });
+    expect(bFromDestruction.criteria.find((c) => c.id === 'destruction')).toMatchObject({
+      met: true,
+      detail: '64% / 60%',
+    });
+    expect(bFromDestruction.criteria.find((c) => c.id === 'accuracy')).toMatchObject({
+      met: false,
+      detail: '50% / 75%',
+    });
+    expect(bFromDestruction.nextHint).toContain('A Rank');
+
+    // 1-star B rank earned via 76% accuracy marks 75% threshold as met
+    const bFromAccuracy = getRankBreakdown(1, false, 35, 76);
+    expect(bFromAccuracy.rank).toBe('B');
+    expect(bFromAccuracy.criteriaScope).toBe('achieved');
+    expect(bFromAccuracy.summary).toBe('1 star + 76% accuracy');
+    expect(bFromAccuracy.criteria.find((c) => c.id === 'destruction')).toMatchObject({
+      met: false,
+      detail: '35% / 60%',
+    });
+    expect(bFromAccuracy.criteria.find((c) => c.id === 'accuracy')).toMatchObject({
+      met: true,
+      detail: '76% / 75%',
+    });
 
     const cRank = getRankBreakdown(1, false, 30, 40);
     expect(cRank.rank).toBe('C');
+    expect(cRank.criteriaScope).toBe('next');
     expect(cRank.summary).toBe('1 star clear');
+    expect(cRank.criteria.find((c) => c.id === 'destruction')?.detail).toBe('30% / 60%');
+    expect(cRank.criteria.find((c) => c.id === 'accuracy')?.detail).toBe('40% / 75%');
     expect(cRank.nextHint).toContain('B Rank');
 
     const zeroStar = getRankBreakdown(0, false, 10, 20);
     expect(zeroStar.rank).toBe('C');
     expect(zeroStar.summary).toBe('Cleared below 1 star');
+    expect(zeroStar.criteria.find((c) => c.id === 'stars')).toMatchObject({
+      met: false,
+      detail: '0/1 star',
+    });
   });
 });

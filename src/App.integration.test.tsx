@@ -198,7 +198,7 @@ describe('App multi-component integration journeys', () => {
 
     // Return to level select and verify saved score & unlocked Level 2
     await user.click(screen.getByRole('button', { name: /^levels$/i }));
-    expect(screen.getByRole('heading', { name: /select level/i })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /campaign map/i })).toBeInTheDocument();
     expect(screen.getByText(/14,500/)).toBeInTheDocument();
     const level2Card = screen.getByRole('button', { name: /sky island perch/i });
     expect(level2Card).not.toBeDisabled();

@@ -674,22 +674,41 @@ export function getChallengeVariant(level: LevelDef): ChallengeVariantDef {
   };
 }
 
+export const RANK_THRESHOLDS = {
+  S: { stars: 3, destruction: 85, accuracy: 90 },
+  A: { stars: 2, destruction: 75, accuracy: 80 },
+  B: { stars: 1, destruction: 60, accuracy: 75 },
+} as const;
+
 export function computeLevelRank(
   stars: number,
   bonusComplete = false,
   destructionPct = 0,
   accuracyPct = 0,
 ): LevelRank {
-  if (stars >= 3 && (bonusComplete || destructionPct >= 85 || accuracyPct >= 90)) return 'S';
   if (
-    stars >= 3 ||
-    (stars >= 2 && (bonusComplete || destructionPct >= 75 || accuracyPct >= 80))
+    stars >= RANK_THRESHOLDS.S.stars &&
+    (bonusComplete ||
+      destructionPct >= RANK_THRESHOLDS.S.destruction ||
+      accuracyPct >= RANK_THRESHOLDS.S.accuracy)
+  ) {
+    return 'S';
+  }
+  if (
+    stars >= RANK_THRESHOLDS.S.stars ||
+    (stars >= RANK_THRESHOLDS.A.stars &&
+      (bonusComplete ||
+        destructionPct >= RANK_THRESHOLDS.A.destruction ||
+        accuracyPct >= RANK_THRESHOLDS.A.accuracy))
   ) {
     return 'A';
   }
   if (
-    stars >= 2 ||
-    (stars >= 1 && (bonusComplete || destructionPct >= 60 || accuracyPct >= 75))
+    stars >= RANK_THRESHOLDS.A.stars ||
+    (stars >= RANK_THRESHOLDS.B.stars &&
+      (bonusComplete ||
+        destructionPct >= RANK_THRESHOLDS.B.destruction ||
+        accuracyPct >= RANK_THRESHOLDS.B.accuracy))
   ) {
     return 'B';
   }
@@ -707,6 +726,7 @@ export interface RankBreakdown {
   rank: LevelRank;
   summary: string;
   nextHint: string | null;
+  criteriaScope: 'achieved' | 'next';
   criteria: RankCriterion[];
 }
 
@@ -717,12 +737,17 @@ export function getRankBreakdown(
   accuracyPct = 0,
 ): RankBreakdown {
   const rank = computeLevelRank(stars, bonusComplete, destructionPct, accuracyPct);
-  const criteria: RankCriterion[] = [
+
+  const buildCriteria = (
+    starTarget: number,
+    destructionTarget: number,
+    accuracyTarget: number,
+  ): RankCriterion[] => [
     {
       id: 'stars',
-      label: '3★ Score',
-      met: stars >= 3,
-      detail: `${stars}/3 stars`,
+      label: `${starTarget}★ Score`,
+      met: stars >= starTarget,
+      detail: `${stars}/${starTarget} ${starTarget === 1 ? 'star' : 'stars'}`,
     },
     {
       id: 'bonus',
@@ -733,56 +758,106 @@ export function getRankBreakdown(
     {
       id: 'destruction',
       label: 'Destruction',
-      met: destructionPct >= 85,
-      detail: `${destructionPct}% / 85%`,
+      met: destructionPct >= destructionTarget,
+      detail: `${destructionPct}% / ${destructionTarget}%`,
     },
     {
       id: 'accuracy',
       label: 'Accuracy',
-      met: accuracyPct >= 90,
-      detail: `${accuracyPct}% / 90%`,
+      met: accuracyPct >= accuracyTarget,
+      detail: `${accuracyPct}% / ${accuracyTarget}%`,
     },
   ];
 
   let summary: string;
   let nextHint: string | null = null;
+  let criteriaScope: 'achieved' | 'next';
+  let criteria: RankCriterion[];
 
   if (rank === 'S') {
     const reasons: string[] = [];
     if (bonusComplete) reasons.push('bonus goal');
-    if (destructionPct >= 85) reasons.push(`${destructionPct}% destruction`);
-    if (accuracyPct >= 90) reasons.push(`${accuracyPct}% accuracy`);
+    if (destructionPct >= RANK_THRESHOLDS.S.destruction) {
+      reasons.push(`${destructionPct}% destruction`);
+    }
+    if (accuracyPct >= RANK_THRESHOLDS.S.accuracy) {
+      reasons.push(`${accuracyPct}% accuracy`);
+    }
     summary = `3 stars + ${reasons.join(' & ')}`;
+    criteriaScope = 'achieved';
+    criteria = buildCriteria(
+      RANK_THRESHOLDS.S.stars,
+      RANK_THRESHOLDS.S.destruction,
+      RANK_THRESHOLDS.S.accuracy,
+    );
   } else if (rank === 'A') {
-    if (stars >= 3) {
+    if (stars >= RANK_THRESHOLDS.S.stars) {
       summary = '3 stars earned';
-      nextHint = 'S Rank: complete bonus goal, 85% destruction, or 90% accuracy';
+      nextHint = `S Rank: complete bonus goal, ${RANK_THRESHOLDS.S.destruction}% destruction, or ${RANK_THRESHOLDS.S.accuracy}% accuracy`;
+      criteriaScope = 'next';
+      criteria = buildCriteria(
+        RANK_THRESHOLDS.S.stars,
+        RANK_THRESHOLDS.S.destruction,
+        RANK_THRESHOLDS.S.accuracy,
+      );
     } else {
       const reasons: string[] = [];
       if (bonusComplete) reasons.push('bonus goal');
-      if (destructionPct >= 75) reasons.push(`${destructionPct}% destruction`);
-      if (accuracyPct >= 80) reasons.push(`${accuracyPct}% accuracy`);
+      if (destructionPct >= RANK_THRESHOLDS.A.destruction) {
+        reasons.push(`${destructionPct}% destruction`);
+      }
+      if (accuracyPct >= RANK_THRESHOLDS.A.accuracy) {
+        reasons.push(`${accuracyPct}% accuracy`);
+      }
       summary = `${stars} stars + ${reasons.join(' & ')}`;
-      nextHint = 'S Rank: reach 3 stars with a mastery bonus';
+      nextHint = `S Rank: reach ${RANK_THRESHOLDS.S.stars} stars with bonus goal, ${RANK_THRESHOLDS.S.destruction}% destruction, or ${RANK_THRESHOLDS.S.accuracy}% accuracy`;
+      criteriaScope = 'achieved';
+      criteria = buildCriteria(
+        RANK_THRESHOLDS.A.stars,
+        RANK_THRESHOLDS.A.destruction,
+        RANK_THRESHOLDS.A.accuracy,
+      );
     }
   } else if (rank === 'B') {
-    if (stars >= 2) {
+    if (stars >= RANK_THRESHOLDS.A.stars) {
       summary = '2 stars earned';
-      nextHint = 'A Rank: bonus goal, 75% destruction, 80% accuracy, or 3 stars';
+      nextHint = `A Rank: bonus goal, ${RANK_THRESHOLDS.A.destruction}% destruction, ${RANK_THRESHOLDS.A.accuracy}% accuracy, or ${RANK_THRESHOLDS.S.stars} stars`;
+      criteriaScope = 'next';
+      criteria = buildCriteria(
+        RANK_THRESHOLDS.S.stars,
+        RANK_THRESHOLDS.A.destruction,
+        RANK_THRESHOLDS.A.accuracy,
+      );
     } else {
       const reasons: string[] = [];
       if (bonusComplete) reasons.push('bonus goal');
-      if (destructionPct >= 60) reasons.push(`${destructionPct}% destruction`);
-      if (accuracyPct >= 75) reasons.push(`${accuracyPct}% accuracy`);
+      if (destructionPct >= RANK_THRESHOLDS.B.destruction) {
+        reasons.push(`${destructionPct}% destruction`);
+      }
+      if (accuracyPct >= RANK_THRESHOLDS.B.accuracy) {
+        reasons.push(`${accuracyPct}% accuracy`);
+      }
       summary = `1 star + ${reasons.join(' & ')}`;
-      nextHint = 'A Rank: reach 2 stars with a mastery bonus';
+      nextHint = `A Rank: reach ${RANK_THRESHOLDS.A.stars} stars with bonus goal, ${RANK_THRESHOLDS.A.destruction}% destruction, or ${RANK_THRESHOLDS.A.accuracy}% accuracy`;
+      criteriaScope = 'achieved';
+      criteria = buildCriteria(
+        RANK_THRESHOLDS.B.stars,
+        RANK_THRESHOLDS.B.destruction,
+        RANK_THRESHOLDS.B.accuracy,
+      );
     }
   } else {
     summary = stars >= 1 ? '1 star clear' : 'Cleared below 1 star';
-    nextHint = 'B Rank: reach 2 stars, or 1 star with bonus / 60% destruction / 75% accuracy';
+    nextHint = `B Rank: reach ${RANK_THRESHOLDS.A.stars} stars, or ${RANK_THRESHOLDS.B.stars} star with bonus / ${RANK_THRESHOLDS.B.destruction}% destruction / ${RANK_THRESHOLDS.B.accuracy}% accuracy`;
+    criteriaScope = 'next';
+    criteria = buildCriteria(
+      RANK_THRESHOLDS.B.stars,
+      RANK_THRESHOLDS.B.destruction,
+      RANK_THRESHOLDS.B.accuracy,
+    );
   }
 
-  return { rank, summary, nextHint, criteria };
+  return { rank, summary, nextHint, criteriaScope, criteria };
 }
 
 function validateProgress(raw: unknown): Record<number, LevelProgress> {

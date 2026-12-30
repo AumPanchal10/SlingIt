@@ -1,21 +1,28 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { AchievementToast } from './components/AchievementToast';
 import { BirdGuideModal } from './components/BirdGuideModal';
 import { CharacterSelect } from './components/CharacterSelect';
 import { GameHud } from './components/GameHud';
+import { ProgressHubModal } from './components/ProgressHubModal';
 import { SettingsModal } from './components/SettingsModal';
 import { StartMenu } from './components/StartMenu';
 import { TutorialCoach } from './components/TutorialCoach';
 import { WebcamPreview } from './components/WebcamPreview';
+import type { AchievementDef } from './game/achievements';
 import { soundEngine } from './game/audio';
 import { FeatherFling2DEngine } from './game/engine2d';
 import { HandTracker } from './game/handTracker';
-import { loadProgress } from './game/levels';
 import {
   hasCompletedTutorial,
   markTutorialCompleted,
   resetTutorial,
   type TutorialStep,
 } from './game/onboarding';
+import {
+  loadSaveData,
+  selectActiveCosmetic,
+  type SaveDataV2,
+} from './game/persistence';
 import {
   loadSettings,
   resetSettings,
@@ -25,9 +32,10 @@ import {
 import type {
   BirdType,
   CameraStatus,
+  ChallengeType,
+  CosmeticId,
   GameHudSnapshot,
   GestureKind,
-  LevelProgress,
 } from './game/types';
 
 const INITIAL_HUD: GameHudSnapshot = {
@@ -65,7 +73,11 @@ export default function App() {
   const cameraDisabledByUserRef = useRef(false);
 
   const [hud, setHud] = useState<GameHudSnapshot>(INITIAL_HUD);
-  const [progress, setProgress] = useState<Record<number, LevelProgress>>(() => loadProgress());
+  const [saveData, setSaveData] = useState<SaveDataV2>(() => loadSaveData());
+  const progress = saveData.levels;
+  const unlockedAchievementCount = Object.keys(saveData.achievements).length;
+  const [progressOpen, setProgressOpen] = useState(false);
+  const [achievementQueue, setAchievementQueue] = useState<AchievementDef[]>([]);
   const [camStatus, setCamStatus] = useState<CameraStatus>('idle');
   const [camError, setCamError] = useState('');
   const [gesture, setGesture] = useState<GestureKind>('none');
@@ -99,8 +111,8 @@ export default function App() {
 
     const engine = new FeatherFling2DEngine(mount, (snapshot) => {
       setHud(snapshot);
-      if (snapshot.phase === 'victory') {
-        setProgress(loadProgress());
+      if (snapshot.phase === 'victory' || snapshot.phase === 'failed') {
+        setSaveData(loadSaveData());
       }
       const curStep = tutorialStepRef.current;
       if (curStep !== null && snapshot.levelId === 1) {
@@ -122,7 +134,12 @@ export default function App() {
         }
       }
     });
+    engine.setOnAchievementsUnlocked?.((items) => {
+      setSaveData(loadSaveData());
+      setAchievementQueue((prev) => [...prev, ...items]);
+    });
     engine.applySettings(loadSettings());
+    engine.setSelectedCosmetic?.(loadSaveData().selectedCosmetic);
     engineRef.current = engine;
 
     const tracker = new HandTracker({
@@ -240,10 +257,15 @@ export default function App() {
   );
 
   const handleLaunchCustomSquad = useCallback(
-    (levelId: number, squad: BirdType[], challengeMode?: boolean) => {
+    (
+      levelId: number,
+      squad: BirdType[],
+      challengeMode?: boolean,
+      challengeType?: ChallengeType,
+    ) => {
       setCustomizingLevelId(null);
       soundEngine.unlock();
-      engineRef.current?.startGame(levelId, squad, challengeMode);
+      engineRef.current?.startGame(levelId, squad, challengeMode, challengeType);
       if (
         !cameraDisabledByUserRef.current &&
         trackerRef.current &&
@@ -254,6 +276,16 @@ export default function App() {
     },
     [],
   );
+
+  const handleSelectCosmetic = useCallback((cosmeticId: CosmeticId) => {
+    const updated = selectActiveCosmetic(cosmeticId);
+    setSaveData(updated);
+    engineRef.current?.setSelectedCosmetic?.(updated.selectedCosmetic);
+  }, []);
+
+  const handleDismissAchievement = useCallback(() => {
+    setAchievementQueue((prev) => prev.slice(1));
+  }, []);
 
   const handleRetryCamera = useCallback(() => {
     cameraDisabledByUserRef.current = false;
@@ -345,6 +377,7 @@ export default function App() {
         <CharacterSelect
           key={customizingLevelId}
           levelId={customizingLevelId}
+          progress={progress}
           onBack={() => {
             setCustomizingLevelId(null);
             if (characterSelectReturnTo === 'level_select') {
@@ -365,13 +398,21 @@ export default function App() {
           isFullscreen={isFullscreen}
           onStart={handleStart}
           onSelectLevel={handleSelectLevel}
-          onOpenLevelSelect={() => engineRef.current?.openLevelSelect()}
+          onOpenLevelSelect={() => {
+            setSaveData(loadSaveData());
+            engineRef.current?.openLevelSelect();
+          }}
           onOpenCharacterSelect={(levelId) => handleOpenCharacterSelect(levelId, 'menu')}
           onCustomizeLevel={(levelId) => handleOpenCharacterSelect(levelId, 'level_select')}
           onBackToMenu={() => engineRef.current?.openMenu()}
           onToggleFullscreen={handleToggleFullscreen}
           onOpenSettings={() => setSettingsOpen(true)}
           onOpenGuide={() => setGuideBird('red')}
+          onOpenProgress={() => {
+            setSaveData(loadSaveData());
+            setProgressOpen(true);
+          }}
+          unlockedAchievementCount={unlockedAchievementCount}
         />
       )}
 
@@ -383,7 +424,7 @@ export default function App() {
             isFullscreen={isFullscreen}
             onRestart={() => engineRef.current?.restartLevel()}
             onOpenLevels={() => {
-              setProgress(loadProgress());
+              setSaveData(loadSaveData());
               engineRef.current?.openLevelSelect();
             }}
             onNextLevel={() => engineRef.current?.nextLevel()}
@@ -434,6 +475,22 @@ export default function App() {
           onClose={() => setGuideBird('closed')}
         />
       )}
+
+      {/* Campaign Progress, Mastery, Achievements & Rewards Modal */}
+      {progressOpen && (
+        <ProgressHubModal
+          saveData={saveData}
+          onSelectCosmetic={handleSelectCosmetic}
+          onClose={() => setProgressOpen(false)}
+        />
+      )}
+
+      {/* Achievement unlock notification queue */}
+      <AchievementToast
+        achievement={achievementQueue[0] ?? null}
+        reducedMotion={settings.reducedMotion}
+        onDismiss={handleDismissAchievement}
+      />
 
       {/* Global Settings Modal */}
       {settingsOpen && (

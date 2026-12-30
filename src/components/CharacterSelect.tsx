@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import {
   ArrowLeft,
+  Check,
   ChevronLeft,
   ChevronRight,
   Flame,
@@ -8,8 +9,15 @@ import {
   RotateCcw,
   Sparkles,
 } from 'lucide-react';
-import { LEVELS, dedupeBirdSquad, getChallengeVariant } from '../game/levels';
-import { BIRD_META, BIRD_TYPES, type BirdType } from '../game/types';
+import { CHALLENGE_TYPE_META, getChallengeByType, getLevelChallenges } from '../game/campaign';
+import { LEVELS, dedupeBirdSquad } from '../game/levels';
+import {
+  BIRD_META,
+  BIRD_TYPES,
+  type BirdType,
+  type ChallengeType,
+  type LevelProgress,
+} from '../game/types';
 import { AbilityPreview } from './AbilityPreview';
 import { BirdPortrait } from './CharacterPortraits';
 import { LevelPreviewSvg } from './LevelPreviewSvg';
@@ -40,21 +48,30 @@ const STAT_ROWS: Array<{
 
 interface CharacterSelectProps {
   levelId: number;
+  progress?: Record<number, LevelProgress>;
   reducedMotion?: boolean;
   onBack: () => void;
-  onLaunch: (levelId: number, squad: BirdType[], challengeMode?: boolean) => void;
+  onLaunch: (
+    levelId: number,
+    squad: BirdType[],
+    challengeMode?: boolean,
+    challengeType?: ChallengeType,
+  ) => void;
 }
 
 export function CharacterSelect({
   levelId,
+  progress,
   reducedMotion = false,
   onBack,
   onLaunch,
 }: CharacterSelectProps) {
   const level = LEVELS.find((l) => l.id === levelId) ?? LEVELS[0];
-  const challenge = getChallengeVariant(level);
+  const challengeVariants = getLevelChallenges(level);
 
   const [challengeMode, setChallengeMode] = useState(false);
+  const [challengeType, setChallengeType] = useState<ChallengeType>('classic');
+  const challenge = getChallengeByType(level, challengeType);
   const slotCount = challengeMode ? challenge.birdLimit : level.birds.length;
 
   const [squad, setSquad] = useState<BirdType[]>(() => [...level.birds]);
@@ -65,22 +82,35 @@ export function CharacterSelect({
   const baseDefault = challengeMode ? level.birds.slice(0, challenge.birdLimit) : level.birds;
   const isCustomOrder = squad.some((b, i) => b !== baseDefault[i]);
 
+  const syncSquadForLimit = (limit: number) => {
+    setSquad((prev) => {
+      if (limit <= prev.length) {
+        return dedupeBirdSquad(prev.slice(0, limit), limit);
+      }
+      const merged = [...prev];
+      for (const b of level.birds) {
+        if (merged.length >= limit) break;
+        if (!merged.includes(b)) merged.push(b);
+      }
+      return dedupeBirdSquad(merged, limit);
+    });
+    setSelectedSlot((prev) => Math.min(prev, Math.max(0, limit - 1)));
+  };
+
   const handleToggleMode = (nextChallenge: boolean) => {
     if (nextChallenge === challengeMode) return;
     setChallengeMode(nextChallenge);
     if (nextChallenge) {
-      setSquad((prev) => dedupeBirdSquad(prev.slice(0, challenge.birdLimit), challenge.birdLimit));
-      setSelectedSlot((prev) => Math.min(prev, Math.max(0, challenge.birdLimit - 1)));
+      syncSquadForLimit(challenge.birdLimit);
     } else {
-      setSquad((prev) => {
-        const merged = [...prev];
-        for (const b of level.birds) {
-          if (merged.length >= level.birds.length) break;
-          if (!merged.includes(b)) merged.push(b);
-        }
-        return dedupeBirdSquad(merged, level.birds.length);
-      });
+      syncSquadForLimit(level.birds.length);
     }
+  };
+
+  const handleSelectChallengeType = (nextType: ChallengeType) => {
+    setChallengeType(nextType);
+    const nextVariant = getChallengeByType(level, nextType);
+    syncSquadForLimit(nextVariant.birdLimit);
   };
 
   const handleSelectRosterBird = (type: BirdType) => {
@@ -195,6 +225,64 @@ export function CharacterSelect({
       {/* Main Character Selection Panel */}
       <div className="relative z-10 my-3 flex min-h-0 flex-1 items-center justify-center">
         <div className="pointer-events-auto flex max-h-full w-full max-w-5xl flex-col gap-4 overflow-y-auto rounded-3xl bg-slate-950/90 p-4 sm:p-6 text-white shadow-2xl border border-white/15 backdrop-blur-md">
+          {/* Challenge variant selector when Challenge Mode is active */}
+          {challengeMode && (
+            <div
+              role="radiogroup"
+              aria-label="Challenge variants"
+              className="flex flex-col gap-2 rounded-2xl border border-rose-400/30 bg-rose-950/25 p-3"
+            >
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <div className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-rose-300">
+                  <Flame className="h-3.5 w-3.5" />
+                  <span>Select Challenge Variant</span>
+                </div>
+                <span className="text-xs font-medium text-slate-300">
+                  {challenge.restrictionText} · Bonus{' '}
+                  <span className="font-bold text-rose-300 tabular-nums">
+                    +{challenge.reward.toLocaleString()}
+                  </span>
+                </span>
+              </div>
+              <div className="flex items-stretch gap-2 overflow-x-auto pb-1">
+                {challengeVariants.map((variant) => {
+                  const vType = variant.type ?? 'classic';
+                  const active = challengeType === vType;
+                  const rec = progress?.[level.id]?.challenges?.[vType];
+                  const metaInfo = CHALLENGE_TYPE_META[vType];
+                  return (
+                    <button
+                      key={variant.id ?? vType}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      onClick={() => handleSelectChallengeType(vType)}
+                      className={`flex min-h-[44px] min-w-[132px] shrink-0 flex-col justify-between rounded-xl border px-3 py-2 text-left transition-colors cursor-pointer ${
+                        active
+                          ? 'border-rose-300 bg-rose-500/25 text-white'
+                          : 'border-white/12 bg-slate-900/80 text-slate-300 hover:border-rose-300/40 hover:text-white'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="font-display text-xs font-bold whitespace-nowrap">
+                          {metaInfo.name}
+                        </span>
+                        {rec?.completed && (
+                          <Check className="h-3.5 w-3.5 shrink-0 text-emerald-300" aria-label="Cleared" />
+                        )}
+                      </div>
+                      <div className="mt-1 text-[10px] font-medium text-slate-300 tabular-nums whitespace-nowrap">
+                        {rec?.bestScore
+                          ? `Best ${rec.bestScore.toLocaleString()}`
+                          : `+${variant.reward.toLocaleString()}`}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* Top section: Roster + Spotlight Showcase */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
             {/* Left column: Interactive 10-bird roster */}
@@ -456,7 +544,7 @@ export function CharacterSelect({
               onClick={() => {
                 const finalSquad = dedupeBirdSquad(squad, slotCount);
                 if (challengeMode) {
-                  onLaunch(level.id, finalSquad, true);
+                  onLaunch(level.id, finalSquad, true, challengeType);
                 } else {
                   onLaunch(level.id, finalSquad);
                 }

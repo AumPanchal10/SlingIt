@@ -749,5 +749,102 @@ describe('CollisionSystem', () => {
 
     Matter.Engine.clear(engine);
   });
+
+  it('damages strictly the 28 closest blocks out of 32 during a single controlled explosion', () => {
+    const engine = Matter.Engine.create();
+    const ctx = makeContext(engine.world);
+    const collisions = new CollisionSystem();
+
+    const originX = 500;
+    const originY = 400;
+    const blocks: BlockEntity[] = [];
+
+    // Place 32 non-explosive wood blocks at strictly increasing distances inside radius 185
+    for (let i = 0; i < 32; i++) {
+      const dist = 20 + i * 4.5; // range 20..159.5 (< 185)
+      const angle = i * 0.7;
+      const body = Matter.Bodies.rectangle(
+        originX + Math.cos(angle) * dist,
+        originY + Math.sin(angle) * dist,
+        18,
+        18,
+      );
+      Matter.Composite.add(engine.world, body);
+      const blk: BlockEntity = {
+        id: i + 1,
+        material: 'wood',
+        body,
+        w: 18,
+        h: 18,
+        hp: 500,
+        maxHp: 500,
+        damageStage: 0,
+        flashTimer: 0,
+        destroyed: false,
+      };
+      blocks.push(blk);
+      ctx.blocks.push(blk);
+      ctx.bodyToBlock.set(body.id, blk);
+    }
+
+    collisions.triggerExplosion(originX, originY, 185, 0.26, true, ctx, false);
+
+    const damaged = blocks.filter((b) => b.hp < b.maxHp);
+    const untouched = blocks.filter((b) => b.hp === b.maxHp);
+    expect(damaged).toHaveLength(28);
+    expect(untouched).toHaveLength(4);
+    // The 4 untouched blocks must be the 4 farthest from the blast origin (indices 28..31)
+    expect(untouched.map((b) => b.id)).toEqual([29, 30, 31, 32]);
+
+    Matter.Engine.clear(engine);
+  });
+
+  it('resets the chain detonation limit when a new shot starts via resetCombo', () => {
+    const engine = Matter.Engine.create();
+    const ctx = makeContext(engine.world);
+    const onBlast = vi.fn();
+    ctx.onBlast = onBlast;
+    const collisions = new CollisionSystem();
+
+    const spawnCluster = (startId: number, baseX: number) => {
+      const cluster: BlockEntity[] = [];
+      for (let i = 0; i < 12; i++) {
+        const body = Matter.Bodies.rectangle(baseX + i * 8, 400, 36, 36);
+        Matter.Composite.add(engine.world, body);
+        const tnt: BlockEntity = {
+          id: startId + i,
+          material: 'tnt',
+          body,
+          w: 36,
+          h: 36,
+          hp: 7,
+          maxHp: 7,
+          damageStage: 0,
+          flashTimer: 0,
+          destroyed: false,
+        };
+        cluster.push(tnt);
+        ctx.blocks.push(tnt);
+        ctx.bodyToBlock.set(body.id, tnt);
+      }
+      return cluster;
+    };
+
+    // Shot 1 hits the per-wave cap of 8 detonations
+    const wave1 = spawnCluster(1, 300);
+    collisions.destroyBlock(wave1[0], true, ctx);
+    const firstWaveBlasts = onBlast.mock.calls.length;
+    expect(firstWaveBlasts).toBe(8);
+
+    // Launching a new shot resets combo & chainDetonationsThisWave
+    collisions.resetCombo();
+
+    // Shot 2 gets a fresh budget of 8 detonations
+    const wave2 = spawnCluster(100, 1100);
+    collisions.destroyBlock(wave2[0], true, ctx);
+    expect(onBlast.mock.calls.length - firstWaveBlasts).toBe(8);
+
+    Matter.Engine.clear(engine);
+  });
 });
 

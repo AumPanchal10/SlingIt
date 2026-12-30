@@ -18,6 +18,7 @@ import {
 
 export interface EndlessWaveSpec {
   wave: number;
+  runSeed: number;
   biome: ThemeId;
   templateName: string;
   mutatorId: MutatorId | null;
@@ -81,13 +82,14 @@ function buildEndlessFlock(wave: number, rng: () => number): BirdType[] {
  */
 export function generateEndlessWave(wave: number, runSeed = 2026): EndlessWaveSpec {
   const safeWave = Math.max(1, Math.floor(wave));
-  const seed = hashSeedString(`slingit_endless_${runSeed}_w${safeWave}`);
+  const safeSeed = Number.isFinite(runSeed) ? Math.max(0, Math.floor(runSeed)) : 2026;
+  const seed = hashSeedString(`slingit_endless_${safeSeed}_w${safeWave}`);
   const rng = createSeededRng(seed);
 
   const biome = BIOME_CYCLE[Math.floor((safeWave - 1) / 2) % BIOME_CYCLE.length];
   const mutatorId: MutatorId | null =
     safeWave >= 2 && safeWave % 2 === 0
-      ? MUTATOR_IDS[(Math.floor(safeWave / 2) - 1 + (runSeed % MUTATOR_IDS.length)) % MUTATOR_IDS.length]
+      ? MUTATOR_IDS[(Math.floor(safeWave / 2) - 1 + (safeSeed % MUTATOR_IDS.length)) % MUTATOR_IDS.length]
       : null;
   const mutator = getMutator(mutatorId);
 
@@ -302,6 +304,7 @@ export function generateEndlessWave(wave: number, runSeed = 2026): EndlessWaveSp
 
   return {
     wave: safeWave,
+    runSeed: safeSeed,
     biome,
     templateName,
     mutatorId,

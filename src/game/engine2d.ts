@@ -10,6 +10,7 @@ import {
   type BossDef,
   type BossPhase,
 } from './bosses';
+import { evaluateChallengeOutcome } from './campaign';
 import { ChallengeController } from './ChallengeController';
 import { getDailyChallengeSpec, getLocalDateKey, type PlayMode } from './dailyChallenge';
 import { generateEndlessWave } from './endless';
@@ -222,6 +223,8 @@ export class FeatherFling2DEngine {
   private bestRunReplay: RunReplayDef | null = null;
   private ghostEnabled = true;
   private replayPlaying = false;
+  private replayPaused = false;
+  private replaySpeed: 0.5 | 1 | 2 = 1;
   private replayShotIndex = 0;
   private replayTimerSec = 0;
   private lastLeaderboardRank: number | undefined = undefined;
@@ -687,6 +690,7 @@ export class FeatherFling2DEngine {
     this.shotMasteryFlushed = true;
     this.physics.setGravity(0, this.activeMutator?.gravityScale ?? 1.0, WORLD_2D.GRAVITY_SCALE);
     soundEngine.setTheme(def.theme);
+    soundEngine.setBossMode(this.playMode === 'boss');
     if (customBirds && customBirds.length > 0) {
       const sanitized = dedupeBirdSquad(customBirds, maxBirds);
       this.activeSquadOverride = sanitized.slice();
@@ -713,6 +717,7 @@ export class FeatherFling2DEngine {
     this.currentShotSampleTimer = 0;
     this.currentShotFinalized = true;
     this.replayPlaying = false;
+    this.replayPaused = false;
     this.replayShotIndex = 0;
     this.replayTimerSec = 0;
     this.lastLeaderboardRank = undefined;
@@ -911,7 +916,7 @@ export class FeatherFling2DEngine {
     this.loadout = sanitizeLoadout(save.customization);
     const prevBest = save.weekly?.bestScoreByWeek[spec.weekKey] ?? 0;
     this.state.loadCustomLevelState(spec.levelDef, 'aiming', prevBest);
-    this.challenge.reset(true, spec.challengeType);
+    this.challenge.reset(true, spec.challengeType, spec.variant);
     this.applyLevelEntities(spec.levelDef, spec.birds.length, spec.birds);
     soundEngine.startMusic();
   }
@@ -925,6 +930,7 @@ export class FeatherFling2DEngine {
       this.endlessSeed = Math.floor(Date.now() % 100000);
     }
     const spec = generateEndlessWave(wave, this.endlessSeed);
+    this.endlessSeed = spec.runSeed;
     const save = loadSaveData();
     this.playMode = 'endless';
     this.activeMutator = spec.mutator;
@@ -961,6 +967,7 @@ export class FeatherFling2DEngine {
     this.state.loadCustomLevelState(boss.levelDef, 'aiming', prevBest);
     this.challenge.reset(false, 'classic');
     this.applyLevelEntities(boss.levelDef, boss.levelDef.birds.length, null);
+    soundEngine.setBossMode(true);
     soundEngine.startMusic();
   }
 
@@ -1047,10 +1054,34 @@ export class FeatherFling2DEngine {
     const shots = this.getReplaySourceShots();
     if (shots.length === 0) return false;
     this.replayPlaying = true;
+    this.replayPaused = false;
     this.replayShotIndex = 0;
     this.replayTimerSec = 0;
     this.pushHud(true);
     return true;
+  }
+
+  public toggleReplayPause(): boolean {
+    if (!this.replayPlaying) return false;
+    this.replayPaused = !this.replayPaused;
+    this.pushHud(true);
+    return this.replayPaused;
+  }
+
+  public cycleReplaySpeed(): 0.5 | 1 | 2 {
+    const order: (0.5 | 1 | 2)[] = [0.5, 1, 2];
+    const nextIdx = (order.indexOf(this.replaySpeed) + 1) % order.length;
+    this.replaySpeed = order[nextIdx];
+    this.pushHud(true);
+    return this.replaySpeed;
+  }
+
+  public stopShotReplay(): void {
+    this.replayPlaying = false;
+    this.replayPaused = false;
+    this.replayShotIndex = 0;
+    this.replayTimerSec = 0;
+    this.pushHud(true);
   }
 
   private getCurrentScopeKey(levelId = this.state.level.id): string {
@@ -1059,6 +1090,7 @@ export class FeatherFling2DEngine {
       weeklyWeekKey: this.weeklyWeekKey,
       bossTheme: this.activeBossDef?.theme,
       endlessWave: this.endlessWave,
+      endlessSeed: this.endlessSeed,
     });
   }
 
@@ -1699,22 +1731,25 @@ export class FeatherFling2DEngine {
       this.runElapsedSec += rawDt;
     }
 
-    // Advance animated shot replay playback when triggered
-    if (this.replayPlaying) {
+    // Advance animated shot replay playback when triggered (respecting pause & speed)
+    if (this.replayPlaying && !this.replayPaused) {
       const replayShots = this.getReplaySourceShots();
       const activeShot = replayShots[this.replayShotIndex];
       if (!activeShot) {
         this.replayPlaying = false;
+        this.replayPaused = false;
         this.pushHud(true);
       } else {
-        this.replayTimerSec += rawDt;
+        this.replayTimerSec += rawDt * this.replaySpeed;
         const shotDuration = Math.max(0.4, activeShot.durationSec);
         if (this.replayTimerSec > shotDuration + 0.3) {
           this.replayTimerSec = 0;
           if (this.replayShotIndex + 1 < replayShots.length) {
             this.replayShotIndex += 1;
+            this.pushHud(true);
           } else {
             this.replayPlaying = false;
+            this.replayPaused = false;
             this.pushHud(true);
           }
         }
@@ -1833,9 +1868,7 @@ export class FeatherFling2DEngine {
       this.activeBossDef &&
       this.bossEntity &&
       !this.bossEntity.destroyed &&
-      (this.state.phase === 'aiming' ||
-        this.state.phase === 'launched' ||
-        this.state.phase === 'settling')
+      (this.state.phase === 'launched' || this.state.phase === 'settling')
     ) {
       const interval =
         this.bossPhase === 3
@@ -2055,6 +2088,7 @@ export class FeatherFling2DEngine {
       this.playMode === 'boss'
     ) {
       if (this.state.phase === 'victory') return;
+      const baseScore = this.state.score;
       this.state.phase = 'victory';
       this.state.bonusBirds = bonusBirds;
       this.state.score += bonusBirds * 3500;
@@ -2076,12 +2110,32 @@ export class FeatherFling2DEngine {
         this.state.bestScore = saved.endless?.bestScore ?? this.endlessCumulativeScore;
         this.state.isNewBest = this.endlessCumulativeScore >= this.state.bestScore && this.state.score > 0;
       } else if (this.playMode === 'weekly') {
-        this.state.score += challengeReward;
-        const saved = recordWeeklyChallengeResult(this.weeklyWeekKey, this.state.score, true);
-        const weekBest = saved.weekly?.bestScoreByWeek[this.weeklyWeekKey] ?? this.state.score;
-        this.state.isNewBest = this.state.score >= weekBest && this.state.previousBest < weekBest;
+        const weeklyOutcome = evaluateChallengeOutcome(
+          this.challenge.getActiveVariant(this.state.level),
+          {
+            birdsUsed: this.birdsUsed,
+            abilitiesUsed: this.abilitiesUsed,
+            destructionPct,
+            accuracyPct: accuracyPct ?? 0,
+            baseScore,
+            elapsedSec: this.challenge.elapsedSec,
+          },
+        );
+        if (weeklyOutcome.achieved) {
+          this.state.score += challengeReward;
+        }
+        const saved = recordWeeklyChallengeResult(
+          this.weeklyWeekKey,
+          this.state.score,
+          weeklyOutcome.achieved,
+        );
+        const weekBest = saved.weekly?.bestScoreByWeek[this.weeklyWeekKey] ?? 0;
+        this.state.isNewBest =
+          weeklyOutcome.achieved &&
+          this.state.score >= weekBest &&
+          this.state.previousBest < weekBest;
         this.state.bestScore = weekBest;
-        this.challenge.setOutcome(true, '');
+        this.challenge.setOutcome(weeklyOutcome.achieved, weeklyOutcome.reason ?? '');
       } else {
         this.state.score += challengeReward;
         const saved = recordDailyChallengeResult(this.dailyDateKey, this.state.score, true);
@@ -2154,15 +2208,42 @@ export class FeatherFling2DEngine {
     const cx = 1020;
     const cy = 360;
     if (starsEarned >= 1) {
-      this.particles.spawnRing(cx, cy, 16, 175, 0.85, '#fde047', {
-        lineWidth: 8,
-        fillColor: 'rgba(250, 204, 21, 0.14)',
-        growSpeed: 9,
-      });
-      this.particles.spawnBurst(cx, cy, '#facc15', 18, 'rect', 7.5);
-      this.particles.spawnBurst(cx - 120, cy + 20, '#38bdf8', 12, 'rect', 6.5);
-      this.particles.spawnBurst(cx + 120, cy + 20, '#4ade80', 12, 'rect', 6.5);
-      this.particles.spawnBurst(cx, cy - 30, '#fef08a', 10, 'star', 6.2);
+      if (this.loadout.victoryAnim === 'aurora') {
+        this.particles.spawnRing(cx, cy, 18, 220, 1.0, '#38bdf8', {
+          lineWidth: 10,
+          fillColor: 'rgba(56, 189, 248, 0.14)',
+          growSpeed: 8,
+        });
+        this.particles.spawnRing(cx - 80, cy - 20, 12, 160, 0.9, '#a78bfa', {
+          lineWidth: 6,
+          growSpeed: 7,
+        });
+        this.particles.spawnBurst(cx, cy, '#38bdf8', 14, 'star', 5.4);
+        this.particles.spawnBurst(cx - 110, cy - 10, '#34d399', 12, 'circle', 4.8);
+        this.particles.spawnBurst(cx + 110, cy - 10, '#a78bfa', 12, 'star', 5.1);
+      } else if (this.loadout.victoryAnim === 'fireworks') {
+        this.particles.spawnRing(cx - 150, cy - 45, 10, 120, 0.65, '#fb7185', {
+          lineWidth: 5,
+          growSpeed: 13,
+        });
+        this.particles.spawnRing(cx + 150, cy - 35, 10, 125, 0.68, '#facc15', {
+          lineWidth: 5,
+          growSpeed: 13,
+        });
+        this.particles.spawnBurst(cx - 150, cy - 45, '#fb7185', 16, 'ember', 8.2);
+        this.particles.spawnBurst(cx + 150, cy - 35, '#facc15', 16, 'star', 8.0);
+        this.particles.spawnBurst(cx, cy - 70, '#38bdf8', 14, 'ember', 7.6);
+      } else {
+        this.particles.spawnRing(cx, cy, 16, 175, 0.85, '#fde047', {
+          lineWidth: 8,
+          fillColor: 'rgba(250, 204, 21, 0.14)',
+          growSpeed: 9,
+        });
+        this.particles.spawnBurst(cx, cy, '#facc15', 18, 'rect', 7.5);
+        this.particles.spawnBurst(cx - 120, cy + 20, '#38bdf8', 12, 'rect', 6.5);
+        this.particles.spawnBurst(cx + 120, cy + 20, '#4ade80', 12, 'rect', 6.5);
+        this.particles.spawnBurst(cx, cy - 30, '#fef08a', 10, 'star', 6.2);
+      }
     } else {
       this.particles.spawnBurst(cx, cy, '#e2e8f0', 14, 'circle', 5.2);
     }
@@ -2480,6 +2561,11 @@ export class FeatherFling2DEngine {
           : undefined) &&
       prev.ghostEnabled === this.ghostEnabled &&
       prev.replayPlaying === this.replayPlaying &&
+      prev.replayPaused === this.replayPaused &&
+      prev.replaySpeed === this.replaySpeed &&
+      prev.replayShotIndex === this.replayShotIndex &&
+      prev.replayShotTotal === this.getReplaySourceShots().length &&
+      prev.bestGhostScore === this.bestRunReplay?.score &&
       prev.hasShotReplay === (this.getReplaySourceShots().length > 0) &&
       prev.hasBestGhost === Boolean(this.bestRunReplay && this.bestRunReplay.shots.length > 0) &&
       prev.leaderboardRank === this.lastLeaderboardRank &&
@@ -2630,6 +2716,11 @@ export class FeatherFling2DEngine {
       hasBestGhost: Boolean(this.bestRunReplay && this.bestRunReplay.shots.length > 0),
       ghostEnabled: this.ghostEnabled,
       replayPlaying: this.replayPlaying,
+      replayPaused: this.replayPaused,
+      replaySpeed: this.replaySpeed,
+      replayShotIndex: this.replayShotIndex,
+      replayShotTotal: this.getReplaySourceShots().length,
+      bestGhostScore: this.bestRunReplay?.score,
       leaderboardRank: this.lastLeaderboardRank,
       predictedTarget: this.predictedTarget,
       shotFeedback: this.shotFeedback,

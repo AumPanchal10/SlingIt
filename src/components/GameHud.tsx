@@ -10,10 +10,12 @@ import {
   HelpCircle,
   Maximize,
   Minimize,
+  Pause,
   Play,
   RotateCcw,
   Settings,
   Sparkles,
+  Square,
   Star,
   Volume2,
   VolumeX,
@@ -46,6 +48,9 @@ interface GameHudProps {
   onStartChallenge?: () => void;
   onToggleGhost?: () => void;
   onWatchReplay?: () => void;
+  onToggleReplayPause?: () => void;
+  onCycleReplaySpeed?: () => void;
+  onStopReplay?: () => void;
   reducedMotion?: boolean;
 }
 
@@ -134,6 +139,9 @@ export function GameHud({
   onStartChallenge,
   onToggleGhost,
   onWatchReplay,
+  onToggleReplayPause,
+  onCycleReplaySpeed,
+  onStopReplay,
   reducedMotion = false,
 }: GameHudProps) {
   const showOverlayModal = hud.phase === 'victory' || hud.phase === 'failed';
@@ -1246,15 +1254,73 @@ export function GameHud({
                     <span>Levels</span>
                   </button>
 
-                  {onWatchReplay && hud.hasShotReplay && (
+                  {onWatchReplay && hud.hasShotReplay && !hud.replayPlaying && (
                     <button
                       type="button"
                       onClick={onWatchReplay}
+                      aria-label="Watch shot replay"
                       className="flex min-h-[48px] items-center justify-center gap-2 rounded-2xl bg-sky-950/90 px-4 py-2.5 text-sm font-semibold text-sky-200 border border-sky-400/45 hover:bg-sky-900 transition-colors cursor-pointer whitespace-nowrap"
                     >
                       <Play className="h-4 w-4 text-sky-300" />
-                      <span>{hud.replayPlaying ? 'Playing…' : 'Watch Replay'}</span>
+                      <span>Watch Replay</span>
                     </button>
+                  )}
+
+                  {hud.replayPlaying && (
+                    <div
+                      className="flex items-center gap-1.5 rounded-2xl border border-sky-400/45 bg-sky-950/90 px-2.5 py-1.5 text-xs font-semibold text-sky-100"
+                      role="group"
+                      aria-label="Replay controls"
+                    >
+                      <span className="px-1 tabular-nums text-sky-300">
+                        Shot {(hud.replayShotIndex ?? 0) + 1}/{Math.max(1, hud.replayShotTotal ?? 1)}
+                      </span>
+                      {hud.bestGhostScore !== undefined && hud.bestGhostScore > 0 && (
+                        <span
+                          className={`hidden sm:inline px-1 tabular-nums ${
+                            hud.score >= hud.bestGhostScore ? 'text-emerald-300' : 'text-amber-300'
+                          }`}
+                        >
+                          {hud.score >= hud.bestGhostScore ? '+' : ''}
+                          {(hud.score - hud.bestGhostScore).toLocaleString()} vs Ghost
+                        </span>
+                      )}
+                      {onToggleReplayPause && (
+                        <button
+                          type="button"
+                          onClick={onToggleReplayPause}
+                          aria-label={hud.replayPaused ? 'Resume replay' : 'Pause replay'}
+                          aria-pressed={Boolean(hud.replayPaused)}
+                          className="flex h-8 w-8 items-center justify-center rounded-xl bg-sky-900/90 text-sky-100 hover:bg-sky-800 cursor-pointer"
+                        >
+                          {hud.replayPaused ? (
+                            <Play className="h-3.5 w-3.5" />
+                          ) : (
+                            <Pause className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                      )}
+                      {onCycleReplaySpeed && (
+                        <button
+                          type="button"
+                          onClick={onCycleReplaySpeed}
+                          aria-label={`Change replay speed (currently ${hud.replaySpeed ?? 1}x)`}
+                          className="flex h-8 min-w-[40px] items-center justify-center rounded-xl bg-sky-900/90 px-2 text-xs font-bold tabular-nums text-sky-100 hover:bg-sky-800 cursor-pointer"
+                        >
+                          {hud.replaySpeed ?? 1}x
+                        </button>
+                      )}
+                      {onStopReplay && (
+                        <button
+                          type="button"
+                          onClick={onStopReplay}
+                          aria-label="Stop replay"
+                          className="flex h-8 w-8 items-center justify-center rounded-xl bg-slate-800 text-slate-200 hover:bg-rose-900/80 cursor-pointer"
+                        >
+                          <Square className="h-3 w-3" />
+                        </button>
+                      )}
+                    </div>
                   )}
 
                   <button

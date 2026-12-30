@@ -1,9 +1,13 @@
 import { beforeEach, describe, expect, it } from 'vitest';
+import { generateEndlessWave } from './endless';
 import {
   getBestRunReplay,
   getPersonalRecordsSummary,
   loadSaveData,
+  persistSaveData,
+  recordEndlessWaveResult,
   recordRunReplayAndCompetition,
+  updatePlayerProfileTag,
 } from './persistence';
 import {
   applySpeedrunResult,
@@ -150,5 +154,127 @@ describe('replays, ghosts, speedrun stats, and leaderboards', () => {
     const summary = getPersonalRecordsSummary(loaded);
     expect(summary.totalClearedRuns).toBe(3);
     expect(summary.fastestClearSec).toBe(9);
+  });
+
+  it('scopes Endless replay ghosts by layout seed while keeping personal-best wave and score global', () => {
+    const waveA = generateEndlessWave(2, 1001);
+    const waveB = generateEndlessWave(2, 2002);
+    const waveANext = generateEndlessWave(3, 1001);
+
+    const scopeA = computeLeaderboardScopeKey('endless', waveA.levelDef.id, {
+      endlessWave: waveA.wave,
+      endlessSeed: waveA.runSeed,
+    });
+    const scopeB = computeLeaderboardScopeKey('endless', waveB.levelDef.id, {
+      endlessWave: waveB.wave,
+      endlessSeed: waveB.runSeed,
+    });
+    const scopeANext = computeLeaderboardScopeKey('endless', waveANext.levelDef.id, {
+      endlessWave: waveANext.wave,
+      endlessSeed: waveANext.runSeed,
+    });
+
+    expect(scopeA).toBe('endless:s1001:w2');
+    expect(scopeB).toBe('endless:s2002:w2');
+    expect(scopeANext).toBe('endless:s1001:w3');
+    expect(scopeA).not.toBe(scopeB);
+    expect(scopeA).not.toBe(scopeANext);
+
+    const replayA: RunReplayDef = {
+      levelId: waveA.levelDef.id,
+      mode: 'endless',
+      scopeKey: scopeA,
+      score: 18000,
+      durationSec: 14.5,
+      birdsUsed: 2,
+      accuracyPct: 100,
+      destructionPct: 80,
+      rank: 'S',
+      recordedAt: 5000,
+      shots: [
+        {
+          bird: 'bomb',
+          shotIndex: 0,
+          points: [
+            { x: 250, y: 486, t: 0 },
+            { x: 1020, y: 410, t: 1.3 },
+          ],
+          scoreDelta: 18000,
+          hitPig: true,
+          hitTnt: true,
+          powerPct: 90,
+          angleDeg: 36,
+          durationSec: 1.3,
+        },
+      ],
+    };
+
+    recordRunReplayAndCompetition(replayA, 3);
+    expect(getBestRunReplay(scopeA)?.score).toBe(18000);
+    // A different layout seed for the same wave must never show seed 1001's ghost
+    expect(getBestRunReplay(scopeB)).toBeNull();
+    // Re-playing the exact same seed and wave still finds its matching ghost
+    expect(getBestRunReplay(computeLeaderboardScopeKey('endless', waveA.levelDef.id, {
+      endlessWave: 2,
+      endlessSeed: 1001,
+    }))?.score).toBe(18000);
+
+    // Global Endless personal-best wave/score stays independent of layout-scoped ghosts
+    recordEndlessWaveResult(2, 18000);
+    recordEndlessWaveResult(4, 31500);
+    const summary = getPersonalRecordsSummary(loadSaveData());
+    expect(summary.endlessBestWave).toBe(4);
+    expect(summary.endlessBestScore).toBe(31500);
+  });
+
+  it('applies saved player profile tag to leaderboard entries and prunes oldest replays on quota error', () => {
+    updatePlayerProfileTag('  Ace  Flinger  ');
+    expect(loadSaveData().playerTag).toBe('Ace Flinger');
+
+    const baseReplay: RunReplayDef = {
+      levelId: 1,
+      mode: 'campaign',
+      scopeKey: 'campaign:1',
+      score: 15000,
+      durationSec: 12,
+      birdsUsed: 2,
+      accuracyPct: 100,
+      destructionPct: 80,
+      rank: 'S',
+      recordedAt: 100,
+      shots: [],
+    };
+    const res = recordRunReplayAndCompetition(baseReplay, 3);
+    expect(res.save.leaderboard?.[0].playerTag).toBe('Ace Flinger');
+
+    // Simulate a single QuotaExceededError on write: oldest replay pruned, newest & progress kept
+    const data = loadSaveData();
+    data.replays = {
+      'campaign:1': { ...baseReplay, scopeKey: 'campaign:1', recordedAt: 100 },
+      'campaign:2': { ...baseReplay, levelId: 2, scopeKey: 'campaign:2', recordedAt: 200 },
+      'campaign:3': { ...baseReplay, levelId: 3, scopeKey: 'campaign:3', recordedAt: 300 },
+      'campaign:4': { ...baseReplay, levelId: 4, scopeKey: 'campaign:4', recordedAt: 400 },
+    };
+
+    const origSetItem = Storage.prototype.setItem;
+    let attempts = 0;
+    Storage.prototype.setItem = function mockedSetItem(key: string, value: string) {
+      attempts += 1;
+      if (attempts === 1) {
+        throw new Error('QuotaExceededError');
+      }
+      return origSetItem.call(this, key, value);
+    };
+    try {
+      persistSaveData(data);
+    } finally {
+      Storage.prototype.setItem = origSetItem;
+    }
+
+    const recovered = loadSaveData();
+    expect(attempts).toBe(2);
+    expect(recovered.playerTag).toBe('Ace Flinger');
+    expect(recovered.leaderboard).toHaveLength(1);
+    expect(Object.keys(recovered.replays ?? {}).sort()).toEqual(['campaign:3', 'campaign:4']);
   });
 });

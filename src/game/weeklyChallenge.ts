@@ -2,7 +2,13 @@ import { getChallengeByType } from './campaign';
 import { createSeededRng, hashSeedString } from './dailyChallenge';
 import { LEVELS } from './levels';
 import { MUTATOR_IDS, getMutator, type GameplayMutator, type MutatorId } from './mutators';
-import { BIRD_TYPES, type BirdType, type ChallengeType, type LevelDef } from './types';
+import {
+  BIRD_TYPES,
+  type BirdType,
+  type ChallengeType,
+  type ChallengeVariantDef,
+  type LevelDef,
+} from './types';
 
 export interface WeeklyChallengeSpec {
   weekKey: string;
@@ -11,10 +17,13 @@ export interface WeeklyChallengeSpec {
   title: string;
   subtitle: string;
   challengeType: ChallengeType;
+  /** Authoritative challenge definition shared by display, limits, and outcome evaluation. */
+  variant: ChallengeVariantDef;
   mutatorId: MutatorId;
   mutator: GameplayMutator;
   birds: BirdType[];
-  targetScore: number;
+  /** Defined only for `score` challenges, matching `variant.targetScore` exactly. */
+  targetScore?: number;
   bonusReward: number;
   levelDef: LevelDef;
 }
@@ -56,7 +65,7 @@ export function getWeeklyChallengeSpec(weekKey: string = getLocalWeekKey()): Wee
   const mutator = getMutator(mutatorId)!;
   const variant = getChallengeByType(baseLevel, challengeType);
 
-  const count = Math.max(2, Math.min(variant.birdLimit, baseLevel.birds.length));
+  const count = Math.max(1, Math.min(variant.birdLimit, baseLevel.birds.length));
   const pool = [...BIRD_TYPES];
   for (let i = pool.length - 1; i > 0; i--) {
     const j = Math.floor(rng() * (i + 1));
@@ -64,7 +73,6 @@ export function getWeeklyChallengeSpec(weekKey: string = getLocalWeekKey()): Wee
   }
   const birds = pool.slice(0, count);
 
-  const targetScore = Math.round((baseLevel.starThresholds[1] + 2500) / 500) * 500;
   const bonusReward =
     6000 +
     (baseLevel.difficulty === 'advanced' ? 2500 : baseLevel.difficulty === 'intermediate' ? 1250 : 0);
@@ -72,7 +80,7 @@ export function getWeeklyChallengeSpec(weekKey: string = getLocalWeekKey()): Wee
   const levelDef: LevelDef = {
     ...baseLevel,
     name: `Weekly · ${baseLevel.name}`,
-    subtitle: `${mutator.name} · Target ${targetScore.toLocaleString()}`,
+    subtitle: `${mutator.name} · ${variant.restrictionText}`,
     mechanicTag: `Weekly · ${mutator.shortLabel}`,
     isChallenge: true,
     birds,
@@ -86,10 +94,13 @@ export function getWeeklyChallengeSpec(weekKey: string = getLocalWeekKey()): Wee
     title: `Weekly Gauntlet · ${baseLevel.name}`,
     subtitle: `${mutator.name} · ${variant.label}`,
     challengeType,
+    variant,
     mutatorId,
     mutator,
     birds,
-    targetScore,
+    ...(challengeType === 'score' && variant.targetScore !== undefined
+      ? { targetScore: variant.targetScore }
+      : {}),
     bonusReward,
     levelDef,
   };

@@ -57,6 +57,7 @@ interface ProgressHubModalProps {
   initialTab?: ProgressHubTab;
   onSelectCosmetic: (id: CosmeticId) => void;
   onUpdateLoadout?: (patch: Partial<CustomizationLoadout>) => void;
+  onUpdatePlayerTag?: (tag: string) => void;
   onClose: () => void;
 }
 
@@ -65,6 +66,7 @@ export function ProgressHubModal({
   initialTab = 'mastery',
   onSelectCosmetic,
   onUpdateLoadout,
+  onUpdatePlayerTag,
   onClose,
 }: ProgressHubModalProps) {
   const [tab, setTab] = useState<ProgressHubTab>(initialTab);
@@ -124,6 +126,13 @@ export function ProgressHubModal({
   const totalAchievements = ACHIEVEMENTS.length;
   const recordsSummary = useMemo(() => getPersonalRecordsSummary(saveData), [saveData]);
   const [copiedJson, setCopiedJson] = useState(false);
+  const [playerTagInput, setPlayerTagInput] = useState(saveData.playerTag ?? 'You');
+
+  const handleSavePlayerTag = () => {
+    const clean = playerTagInput.replace(/\s+/g, ' ').trim().slice(0, 20) || 'You';
+    setPlayerTagInput(clean);
+    onUpdatePlayerTag?.(clean);
+  };
 
   const handleCopyLeaderboard = () => {
     const payload = JSON.stringify(buildLeaderboardExport(saveData.leaderboard ?? []), null, 2);
@@ -686,17 +695,45 @@ export function ProgressHubModal({
 
               {/* Local Leaderboard (JSON-ready for future online sync) */}
               <div className="rounded-2xl border border-white/12 bg-slate-900/80 p-3.5">
-                <div className="mb-2.5 flex items-center justify-between gap-2">
+                <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
                   <h3 className="font-display text-base font-bold text-white">
                     Local Leaderboard
                   </h3>
-                  <button
-                    type="button"
-                    onClick={handleCopyLeaderboard}
-                    className="rounded-lg border border-sky-400/40 bg-sky-500/15 px-3 py-1.5 text-xs font-semibold text-sky-200 hover:bg-sky-500/25 transition-colors cursor-pointer"
-                  >
-                    {copiedJson ? 'Copied JSON' : 'Copy JSON'}
-                  </button>
+                  <div className="flex items-center gap-2">
+                    {onUpdatePlayerTag && (
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          handleSavePlayerTag();
+                        }}
+                        className="flex items-center gap-1.5"
+                      >
+                        <input
+                          type="text"
+                          value={playerTagInput}
+                          onChange={(e) => setPlayerTagInput(e.target.value.slice(0, 20))}
+                          onBlur={handleSavePlayerTag}
+                          maxLength={20}
+                          aria-label="Player leaderboard tag"
+                          placeholder="Your tag"
+                          className="w-28 rounded-lg border border-white/15 bg-slate-950/80 px-2 py-1 text-xs text-white placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
+                        />
+                        <button
+                          type="submit"
+                          className="rounded-lg border border-white/15 bg-slate-800 px-2 py-1 text-xs font-semibold text-slate-200 hover:bg-slate-700 cursor-pointer"
+                        >
+                          Save
+                        </button>
+                      </form>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleCopyLeaderboard}
+                      className="rounded-lg border border-sky-400/40 bg-sky-500/15 px-3 py-1.5 text-xs font-semibold text-sky-200 hover:bg-sky-500/25 transition-colors cursor-pointer"
+                    >
+                      {copiedJson ? 'Copied JSON' : 'Copy JSON'}
+                    </button>
+                  </div>
                 </div>
                 {(saveData.leaderboard ?? []).length === 0 ? (
                   <p className="text-xs text-slate-400">
@@ -708,6 +745,7 @@ export function ProgressHubModal({
                       <thead className="border-b border-white/10 text-slate-400">
                         <tr>
                           <th className="py-1.5 pr-2 font-medium">#</th>
+                          <th className="py-1.5 pr-2 font-medium">Player</th>
                           <th className="py-1.5 pr-2 font-medium">Mode</th>
                           <th className="py-1.5 pr-2 font-medium">Score</th>
                           <th className="py-1.5 pr-2 font-medium">Rank</th>
@@ -719,6 +757,7 @@ export function ProgressHubModal({
                         {(saveData.leaderboard ?? []).slice(0, 12).map((entry, idx) => (
                           <tr key={entry.id}>
                             <td className="py-1.5 pr-2 font-bold text-amber-300">{idx + 1}</td>
+                            <td className="py-1.5 pr-2 font-medium text-sky-200">{entry.playerTag || 'You'}</td>
                             <td className="py-1.5 pr-2 capitalize">{entry.scopeKey.replace(':', ' · ')}</td>
                             <td className="py-1.5 pr-2 font-bold text-white">
                               {entry.score.toLocaleString()}

@@ -83,17 +83,31 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
 }
 
 /**
- * Produces a stable scope key separating campaign levels, daily dates, weekly keys, bosses, and endless waves.
+ * Produces a stable scope key separating campaign levels, daily dates, weekly keys, bosses,
+ * and endless waves (scoped by layout seed so ghosts only replay on identical fortresses).
  */
 export function computeLeaderboardScopeKey(
   mode: CompetitionMode,
   levelId: number,
-  extra?: { dailyDateKey?: string; weeklyWeekKey?: string; bossTheme?: string; endlessWave?: number },
+  extra?: {
+    dailyDateKey?: string;
+    weeklyWeekKey?: string;
+    bossTheme?: string;
+    endlessWave?: number;
+    endlessSeed?: number;
+  },
 ): string {
   if (mode === 'daily') return `daily:${extra?.dailyDateKey || 'unknown'}`;
   if (mode === 'weekly') return `weekly:${extra?.weeklyWeekKey || 'unknown'}`;
   if (mode === 'boss') return `boss:${extra?.bossTheme || 'meadow'}`;
-  if (mode === 'endless') return `endless:w${extra?.endlessWave || 1}`;
+  if (mode === 'endless') {
+    const wave = Math.max(1, Math.floor(extra?.endlessWave || 1));
+    const seed =
+      typeof extra?.endlessSeed === 'number' && Number.isFinite(extra.endlessSeed)
+        ? Math.max(0, Math.floor(extra.endlessSeed))
+        : undefined;
+    return seed !== undefined ? `endless:s${seed}:w${wave}` : `endless:w${wave}`;
+  }
   return `campaign:${levelId}`;
 }
 

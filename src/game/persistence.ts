@@ -82,6 +82,7 @@ export interface SaveDataV2 {
   speedrun?: SpeedrunStats;
   leaderboard?: LeaderboardEntry[];
   customization?: CustomizationLoadout;
+  playerTag?: string;
   weekly?: {
     totalCompleted: number;
     lastCompletedWeek?: string;
@@ -325,6 +326,11 @@ function validateSaveData(raw: unknown): SaveDataV2 {
     base.customization = sanitizeLoadout(raw.customization);
   }
 
+  if (typeof raw.playerTag === 'string') {
+    const cleanTag = raw.playerTag.trim().slice(0, 20);
+    if (cleanTag) base.playerTag = cleanTag;
+  }
+
   if (isPlainObject(raw.weekly)) {
     const bestScoreByWeek: Record<string, number> = {};
     if (isPlainObject(raw.weekly.bestScoreByWeek)) {
@@ -461,7 +467,26 @@ export function persistSaveData(data: SaveDataV2): void {
   try {
     window.localStorage.setItem(SAVE_STORAGE_KEY, JSON.stringify(data));
   } catch {
-    // ignore quota or privacy-mode storage errors
+    // Quota fallback: prune oldest cached ghost replays while preserving all progress & records
+    if (data.replays) {
+      const entries = Object.entries(data.replays).sort(
+        (a, b) => (b[1].recordedAt ?? 0) - (a[1].recordedAt ?? 0),
+      );
+      const keepCount = Math.floor(entries.length / 2);
+      const pruned: Record<string, RunReplayDef> = {};
+      for (let i = 0; i < keepCount; i++) {
+        pruned[entries[i][0]] = entries[i][1];
+      }
+      const slim: SaveDataV2 = {
+        ...data,
+        replays: keepCount > 0 ? pruned : undefined,
+      };
+      try {
+        window.localStorage.setItem(SAVE_STORAGE_KEY, JSON.stringify(slim));
+      } catch {
+        // Privacy mode or storage completely unavailable — fail safely without crashing gameplay
+      }
+    }
   }
 }
 
@@ -733,7 +758,7 @@ export function recordRunReplayAndCompetition(
     destructionPct: Math.min(100, Math.max(0, Math.round(replay.destructionPct))),
     clearTimeSec: Math.max(0.1, Math.round(replay.durationSec * 100) / 100),
     recordedAt: replay.recordedAt,
-    playerTag: playerTag.trim().slice(0, 20) || 'You',
+    playerTag: (playerTag === 'You' && data.playerTag ? data.playerTag : playerTag).trim().slice(0, 20) || 'You',
   };
 
   const merged = mergeLeaderboardEntries(data.leaderboard ?? [], entry, 5);
@@ -831,6 +856,14 @@ export function recordWeeklyChallengeResult(
   }
 
   data.weekly = weekly;
+  persistSaveData(data);
+  return data;
+}
+
+export function updatePlayerProfileTag(rawTag: string): SaveDataV2 {
+  const data = loadSaveData();
+  const clean = rawTag.replace(/\s+/g, ' ').trim().slice(0, 20);
+  data.playerTag = clean || 'You';
   persistSaveData(data);
   return data;
 }

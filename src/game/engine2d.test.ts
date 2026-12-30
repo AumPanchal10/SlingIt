@@ -645,6 +645,7 @@ describe('FeatherFling2DEngine gameplay & loop guarantees', () => {
       ) => number;
       handleBossDamaged: (pig: NonNullable<typeof internal.bossEntity>) => void;
       finishVictory: () => void;
+      state: { phase: string };
     };
 
     engine.startBossBattle('meadow');
@@ -667,9 +668,14 @@ describe('FeatherFling2DEngine gameplay & loop guarantees', () => {
     expect(lastHud.bossPhase).toBe(2);
     expect(internal.blocks.length).toBeGreaterThan(blocksBefore);
 
-    // Advancing past attack interval fires Thorn Pulse attack
+    // Boss attack timer pauses during aiming so players are never hit pre-launch
     const blocksBeforeAttack = internal.blocks.length;
     internal.stepSimulation(12, 12);
+    expect(internal.blocks.length).toBe(blocksBeforeAttack);
+
+    // Once active combat begins (launched/settling), crossing the attack interval fires Thorn Pulse
+    internal.state.phase = 'launched';
+    internal.stepSimulation(10, 10);
     expect(internal.blocks.length).toBeGreaterThan(blocksBeforeAttack);
 
     // Crossing below 33% HP triggers Phase 3

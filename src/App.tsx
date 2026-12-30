@@ -25,6 +25,7 @@ import {
   selectActiveCosmetic,
   syncAchievementsFromCurrentSave,
   updateCustomizationLoadout,
+  updatePlayerProfileTag,
   type SaveDataV2,
 } from './game/persistence';
 import { getLocalWeekKey, getWeeklyChallengeSpec } from './game/weeklyChallenge';
@@ -298,6 +299,11 @@ export default function App() {
     }
   }, []);
 
+  const handleUpdatePlayerTag = useCallback((tag: string) => {
+    const updated = updatePlayerProfileTag(tag);
+    setSaveData(updated);
+  }, []);
+
   const handleDismissAchievement = useCallback(() => {
     setAchievementQueue((prev) => prev.slice(1));
   }, []);
@@ -476,6 +482,9 @@ export default function App() {
             onStartChallenge={() => engineRef.current?.startChallengeLevel?.()}
             onToggleGhost={() => engineRef.current?.toggleBestGhost?.()}
             onWatchReplay={() => engineRef.current?.startShotReplay?.()}
+            onToggleReplayPause={() => engineRef.current?.toggleReplayPause?.()}
+            onCycleReplaySpeed={() => engineRef.current?.cycleReplaySpeed?.()}
+            onStopReplay={() => engineRef.current?.stopShotReplay?.()}
             reducedMotion={settings.reducedMotion}
           />
 
@@ -523,6 +532,7 @@ export default function App() {
           saveData={saveData}
           onSelectCosmetic={handleSelectCosmetic}
           onUpdateLoadout={handleUpdateLoadout}
+          onUpdatePlayerTag={handleUpdatePlayerTag}
           onClose={() => setProgressOpen(false)}
         />
       )}

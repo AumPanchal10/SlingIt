@@ -1115,6 +1115,16 @@ export class Renderer2D {
       const ab = input.activeBird;
       ctx.save();
       ctx.translate(ab.body.position.x, ab.body.position.y);
+      if (input.skinAura && input.skinAura.haloColor !== 'transparent') {
+        const auraR = BIRD_META[ab.type].radius * (ab.inflated ? 1.55 : 1) + 10;
+        ctx.fillStyle = input.skinAura.haloColor;
+        ctx.beginPath();
+        ctx.arc(0, 0, auraR, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = input.skinAura.ringColor;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
       const flightAngle =
         ab.autoBoomTimer < 0 && ab.body.speed > 2.5
           ? Math.atan2(ab.body.velocity.y, ab.body.velocity.x)

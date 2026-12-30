@@ -38,18 +38,24 @@ export class ChallengeController {
   public objectiveMet: boolean | undefined = undefined;
   public failedReason = '';
   public attemptRecorded = false;
+  private variantOverride: ChallengeVariantDef | null = null;
 
-  public reset(mode = false, type: ChallengeType = 'classic'): void {
+  public reset(
+    mode = false,
+    type: ChallengeType = 'classic',
+    variantOverride?: ChallengeVariantDef,
+  ): void {
     this.mode = mode;
     this.type = mode ? type : 'classic';
     this.elapsedSec = 0;
     this.objectiveMet = undefined;
     this.failedReason = '';
     this.attemptRecorded = false;
+    this.variantOverride = mode && variantOverride ? variantOverride : null;
   }
 
   public getActiveVariant(level: LevelDef): ChallengeVariantDef {
-    return getChallengeByType(level, this.type);
+    return this.variantOverride ?? getChallengeByType(level, this.type);
   }
 
   public getBirdLimit(level: LevelDef): number {

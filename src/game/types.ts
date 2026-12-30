@@ -566,6 +566,11 @@ export interface GameHudSnapshot {
   hasBestGhost?: boolean;
   ghostEnabled?: boolean;
   replayPlaying?: boolean;
+  replayPaused?: boolean;
+  replaySpeed?: 0.5 | 1 | 2;
+  replayShotIndex?: number;
+  replayShotTotal?: number;
+  bestGhostScore?: number;
   leaderboardRank?: number;
   bonusObjective?: {
     label: string;

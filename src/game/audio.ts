@@ -33,6 +33,14 @@ const THEME_SCORES: Record<ThemeId, ThemeScore> = {
   },
 };
 
+const BOSS_SCORE: ThemeScore = {
+  bpm: 136,
+  melody: [62, 0, 65, 69, 68, 0, 65, 64, 62, 62, 0, 70, 69, 0, 65, 64],
+  bass: [38, 38, 0, 38, 41, 0, 40, 0, 38, 38, 0, 43, 41, 0, 40, 38],
+  wave: 'sawtooth',
+  cutoff: 920,
+};
+
 function midiToHz(midi: number): number {
   return 440 * Math.pow(2, (midi - 69) / 12);
 }
@@ -52,6 +60,7 @@ class SoundEngine {
   private sfxVolume = 0.85;
   private musicVolume = 0.35;
   private theme: ThemeId = 'meadow';
+  private bossMode = false;
 
   private musicTimer: number | null = null;
   private musicStep = 0;
@@ -198,8 +207,19 @@ class SoundEngine {
 
   public setTheme(theme: ThemeId): void {
     this.restoreMusic(0.3);
-    if (this.theme === theme) return;
+    if (this.theme === theme && !this.bossMode) return;
     this.theme = theme;
+    this.bossMode = false;
+    this.musicStep = 0;
+    if (this.musicTimer !== null) {
+      this.stopMusicLoop();
+      this.startMusicLoop();
+    }
+  }
+
+  public setBossMode(enabled: boolean): void {
+    if (this.bossMode === enabled) return;
+    this.bossMode = enabled;
     this.musicStep = 0;
     if (this.musicTimer !== null) {
       this.stopMusicLoop();
@@ -241,7 +261,7 @@ class SoundEngine {
     if (this.muted || this.musicMuted || this.tabPaused) return;
     if (this.ctx.state === 'suspended') return;
 
-    const score = THEME_SCORES[this.theme];
+    const score = this.bossMode ? BOSS_SCORE : THEME_SCORES[this.theme];
     const stepMs = Math.round((60_000 / score.bpm) * 0.5); // eighth-note pulse
 
     const tick = () => {
@@ -251,7 +271,7 @@ class SoundEngine {
       this.ensureBuses();
       if (!this.musicGain) return;
 
-      const s = THEME_SCORES[this.theme];
+      const s = this.bossMode ? BOSS_SCORE : THEME_SCORES[this.theme];
       const idx = this.musicStep % s.melody.length;
       const melNote = s.melody[idx];
       const bassNote = s.bass[idx];
@@ -266,8 +286,8 @@ class SoundEngine {
         filter.type = 'lowpass';
         filter.frequency.value = s.cutoff;
         g.gain.setValueAtTime(0.0001, now);
-        g.gain.linearRampToValueAtTime(0.24, now + 0.02);
-        g.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+        g.gain.linearRampToValueAtTime(this.bossMode ? 0.18 : 0.24, now + 0.018);
+        g.gain.exponentialRampToValueAtTime(0.001, now + (this.bossMode ? 0.19 : 0.24));
         osc.connect(filter).connect(g).connect(this.musicGain);
         osc.start(now);
         osc.stop(now + 0.26);
@@ -276,14 +296,29 @@ class SoundEngine {
       if (bassNote > 0) {
         const osc = this.ctx.createOscillator();
         const g = this.ctx.createGain();
-        osc.type = 'sine';
+        osc.type = this.bossMode ? 'triangle' : 'sine';
         osc.frequency.setValueAtTime(midiToHz(bassNote), now);
         g.gain.setValueAtTime(0.0001, now);
-        g.gain.linearRampToValueAtTime(0.28, now + 0.025);
-        g.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
+        g.gain.linearRampToValueAtTime(this.bossMode ? 0.34 : 0.28, now + 0.02);
+        g.gain.exponentialRampToValueAtTime(0.001, now + (this.bossMode ? 0.22 : 0.36));
         osc.connect(g).connect(this.musicGain);
         osc.start(now);
         osc.stop(now + 0.38);
+      }
+
+      // Subtle rhythmic pulse tick during boss battles for heightened tension
+      if (this.bossMode && idx % 2 === 0 && this.noiseBuffer) {
+        const src = this.ctx.createBufferSource();
+        src.buffer = this.noiseBuffer;
+        const hp = this.ctx.createBiquadFilter();
+        hp.type = 'highpass';
+        hp.frequency.value = idx % 4 === 0 ? 1800 : 3800;
+        const g = this.ctx.createGain();
+        g.gain.setValueAtTime(idx % 4 === 0 ? 0.11 : 0.06, now);
+        g.gain.exponentialRampToValueAtTime(0.001, now + 0.055);
+        src.connect(hp).connect(g).connect(this.musicGain);
+        src.start(now);
+        src.stop(now + 0.06);
       }
 
       this.musicStep++;
